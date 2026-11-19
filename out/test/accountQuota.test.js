@@ -306,6 +306,63 @@ test('2.2 Standard Pro account (claude-opus-4-6-thinking M26 + gemini-3.8-flash-
     assert.strictEqual(summary.g4Pct, null);
     assert.deepStrictEqual(summary.capabilityTags, ['Opus', '3.8']);
 });
+test('2.3 Standard Pro with internal background model gemini-4-hydrogen-sonar (gemini-5h): hasGemini4=false, g4Pct=null, tags=[Opus, 3.8], never mislabeled as G4 Argon', () => {
+    const reset5h = isoAfterHours(4);
+    const resetWeekly = isoAfterHours(72);
+    const accWithSonar = makeAccount({
+        id: 'hongchen-case',
+        email: 'hongchen2174@gmail.com',
+        quota: {
+            subscription_tier: 'Google AI Pro',
+            models: [
+                {
+                    name: 'gemini-4-hydrogen-sonar',
+                    quota_bucket_id: 'gemini-5h',
+                    percentage: 82,
+                    reset_time: reset5h,
+                },
+                {
+                    name: 'claude-opus-4-6-thinking',
+                    display_name: 'Claude Opus 4.6 (Thinking)',
+                    percentage: 100,
+                    quota_bucket_id: '3p-5h',
+                    reset_time: reset5h,
+                },
+                {
+                    name: 'gemini-3.8-flash-high',
+                    display_name: 'Gemini 3.8 Flash (High)',
+                    percentage: 82,
+                    quota_bucket_id: 'gemini-5h',
+                    reset_time: reset5h,
+                },
+            ],
+            quota_groups: [
+                {
+                    display_name: 'Gemini Models',
+                    buckets: [
+                        { bucket_id: 'gemini-5h', window: '5h', remaining_fraction: 0.82, reset_time: reset5h },
+                        { bucket_id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.86, reset_time: resetWeekly },
+                    ],
+                },
+                {
+                    display_name: 'Claude and GPT models',
+                    buckets: [
+                        { bucket_id: '3p-5h', window: '5h', remaining_fraction: 1.0, reset_time: reset5h },
+                    ],
+                },
+            ],
+        },
+    });
+    const summary = (0, accountQuota_1.summarizeAccount)(accWithSonar, BASE_NOW_MS);
+    assert.strictEqual(summary.hasGemini4, false);
+    assert.strictEqual(summary.hasOpus, true);
+    assert.strictEqual(summary.hasOpus55, false);
+    assert.strictEqual(summary.hasGemini38, true);
+    assert.strictEqual(summary.g4Pct, null);
+    assert.strictEqual(summary.g4ResetTime, undefined);
+    assert.deepStrictEqual(summary.capabilityTags, ['Opus', '3.8']);
+    assert.strictEqual(summary.tierDisplay, 'Pro');
+});
 // ============================================================================
 // 3. True Paid vs Free Starter Tier Resolution (resolveTier via summarizeAccount)
 // ============================================================================

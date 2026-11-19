@@ -42,17 +42,31 @@ export function modelToPct(model: ModelQuota | null | undefined): number | null 
 
 /** 显式 Gemini 4 模型名识别（"Gemini 4 Argon (High)" / "gemini-4-argon-trial" / Argon 代号 / m400..m405） */
 export function isExplicitGemini4ModelName(name: string | undefined | null): boolean {
-  return /gemini[\s\-_.]*4|argon|\bm40[0-5]\b/i.test(name || '');
+  if (!name) return false;
+  const s = String(name).toLowerCase();
+  // 排除内部搜索/嵌入辅助管道（如 gemini-4-hydrogen-sonar、tiered 内部模型）
+  if (s.includes('sonar') || s.includes('tiered')) {
+    return false;
+  }
+  return /argon|\bm40[0-5]\b|gemini[\s\-_.]*4[\s\-_.]*argon/i.test(s);
 }
 
 /**
  * 账号是否具备 Gemini 4 Argon + Claude 5.5 世代模型能力：
  * Google Antigravity 的 Gemini 4 Argon 白名单账号在 fetchAvailableModels 中以
- * claude-opus-5-5-* / claude-sonnet-5-5-*（或显式 gemini-4 / argon / m26 / m400..m405）为 1:1 指纹。
+ * claude-opus-5-5-* / claude-sonnet-5-5-*（或显式 gemini-4-argon / argon / m400..m405）为 1:1 指纹。
  */
 export function isGemini4CapableModelName(name: string | undefined | null): boolean {
-  return /gemini[\s\-_.]*4|argon|\bm40[0-5]\b|opus[\s\-_.]*5[\s\-_.]*5|sonnet[\s\-_.]*5[\s\-_.]*5/i.test(
-    name || ''
+  if (!name) return false;
+  const s = String(name).toLowerCase();
+  // 排除内部搜索/嵌入辅助管道（如 gemini-4-hydrogen-sonar 等）
+  if (s.includes('sonar') || s.includes('tiered')) {
+    return false;
+  }
+  return (
+    /argon|\bm40[0-5]\b|gemini[\s\-_.]*4[\s\-_.]*argon|opus[\s\-_.]*5[\s\-_.]*5|sonnet[\s\-_.]*5[\s\-_.]*5/i.test(
+      s
+    )
   );
 }
 
@@ -312,11 +326,14 @@ export function hasLiveG4Models(models: ModelQuota[] | undefined | null): boolea
   if (!Array.isArray(models) || models.length === 0) {
     return false;
   }
-  return models.some((m) =>
-    isGemini4CapableModelName(
-      `${m.name || ''} ${m.display_name || (m as any).displayName || ''}`
-    )
-  );
+  return models.some((m) => {
+    const name = m.name || '';
+    const disp = m.display_name || (m as any).displayName || '';
+    if (!disp && /sonar|tiered/i.test(name)) {
+      return false;
+    }
+    return isGemini4CapableModelName(`${name} ${disp}`);
+  });
 }
 
 /**
@@ -789,17 +806,19 @@ export function summarizeAccount(
       g4FiveHourPct = rawPct;
     }
     const rIso = g4Model.reset_time || (g4Model as any).resetTime || undefined;
-    const sharesGemini = String(
+    const bucketId = String(
       g4Model.quota_bucket_id ?? (g4Model as any).quotaBucketId ?? ''
-    )
-      .toLowerCase()
-      .startsWith('gemini');
-    if (sharesGemini && geminiWeeklyPct !== null && rawPct !== null) {
-      g4Pct = Math.min(rawPct, geminiWeeklyPct);
-      g4ResetTime =
-        geminiWeeklyPct <= 0
-          ? geminiWeeklyResetTime || rIso
-          : rIso || geminiEff.effectiveResetTime;
+    ).toLowerCase();
+    const isArgonBucket = bucketId.includes('argon');
+    if (isArgonBucket) {
+      g4Pct = rawPct;
+      g4ResetTime = rIso;
+    } else if (bucketId === '' || bucketId.startsWith('gemini')) {
+      // 若该模型挂在基础 Gemini 桶（如 gemini-5h / gemini-weekly）上，说明并未分配独立 Argon 限额池，
+      // 不应冒领或盗用 Gemini 3.8 的周配额当做“G4 独立周池”展示
+      g4Pct = null;
+      g4ResetTime = undefined;
+      g4SharesGeminiPool = true;
     } else {
       g4Pct = rawPct;
       g4ResetTime = rIso;
