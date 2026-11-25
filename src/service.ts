@@ -30,10 +30,6 @@ import {
 
 import {
 
-  hasLiveG4Models,
-
-  isQuotaResetExpired,
-
   runBoundedBatchRefresh,
 
   sortAccountSummaries,
@@ -620,7 +616,7 @@ export class AntigravityService {
 
   }
 
-  private isArgonGroup(group: any): boolean {
+  private isLegacyArgonGroup(group: any): boolean {
 
     if (!group || typeof group !== 'object') {
 
@@ -630,7 +626,7 @@ export class AntigravityService {
 
     const name = String(group.display_name ?? group.displayName ?? '');
 
-    if (/argon|gemini[\s\-_.]*4/i.test(name)) {
+    if (/argon/i.test(name)) {
 
       return true;
 
@@ -640,7 +636,7 @@ export class AntigravityService {
 
       return group.buckets.some((b: any) =>
 
-        /argon|gemini[\s\-_.]*4|\bg4\b|\bm40[0-5]\b/i.test(
+        /argon/i.test(
 
           String(b?.bucket_id ?? b?.bucketId ?? '')
 
@@ -682,132 +678,6 @@ export class AntigravityService {
 
   }
 
-  private getG4ArgonPersistentGroup(accountId: string, nowMs: number = Date.now()): any | null {
-
-    try {
-
-      const toolsDir = getAntigravityToolsDir();
-
-      const p = path.join(toolsDir, 'g4_argon_quotas.json');
-
-      if (fs.existsSync(p)) {
-
-        const data = JSON.parse(fs.readFileSync(p, 'utf-8'));
-
-        const info = data[accountId];
-
-        if (
-
-          info &&
-
-          (info.bucket_id === 'gemini-argon-wtu-weekly' ||
-
-            info.bucketId === 'gemini-argon-wtu-weekly')
-
-        ) {
-
-          const resetTime = info.reset_time || info.resetTime || '';
-
-          const remainingFraction =
-
-            typeof info.remaining_fraction === 'number'
-
-              ? info.remaining_fraction
-
-              : info.remainingFraction ?? 0;
-
-          // 若缓存记录的耗尽/非满额 Argon 重置时间已经过去，则不再注入过时缓存
-
-          if (remainingFraction < 1 && isQuotaResetExpired(resetTime, nowMs)) {
-
-            return null;
-
-          }
-
-          return {
-
-            display_name: 'Gemini 4 Argon',
-
-            description: 'For paid Pro plans, Argon quota is separate.',
-
-            buckets: [
-
-              {
-
-                bucket_id: 'gemini-argon-wtu-weekly',
-
-                window: info.window || 'weekly',
-
-                remaining_fraction: remainingFraction,
-
-                reset_time: resetTime,
-
-                display_name: 'Gemini 4 Argon Weekly Limit',
-
-              },
-
-            ],
-
-          };
-
-        }
-
-      }
-
-    } catch {}
-
-    return null;
-
-  }
-
-  private saveG4ArgonPersistentGroup(accountId: string, email: string, bucket: any): void {
-
-    try {
-
-      const toolsDir = getAntigravityToolsDir();
-
-      const p = path.join(toolsDir, 'g4_argon_quotas.json');
-
-      let data: Record<string, any> = {};
-
-      if (fs.existsSync(p)) {
-
-        try {
-
-          data = JSON.parse(fs.readFileSync(p, 'utf-8')) || {};
-
-        } catch {}
-
-      }
-
-      data[accountId] = {
-
-        email,
-
-        bucket_id: 'gemini-argon-wtu-weekly',
-
-        window: bucket.window || 'weekly',
-
-        remaining_fraction:
-
-          typeof bucket.remaining_fraction === 'number'
-
-            ? bucket.remaining_fraction
-
-            : bucket.remainingFraction ?? 0,
-
-        reset_time: bucket.reset_time || bucket.resetTime || '',
-
-        recorded_at: Math.floor(Date.now() / 1000),
-
-      };
-
-      fs.writeFileSync(p, JSON.stringify(data, null, 2), 'utf-8');
-
-    } catch {}
-
-  }
-
   private mergeQuotaWithMemoryFallback(
 
     accountId: string,
@@ -842,55 +712,23 @@ export class AntigravityService {
 
     }
 
-    const modelsList = Array.isArray(result?.models) ? result!.models! : [];
-
-    const hasLiveModelsList = modelsList.length > 0;
-
-    const liveSupportsG4 = hasLiveG4Models(modelsList);
-
-    // 若账号已拉取到 live models 且其中不再包含 G4 / Opus 5.5，说明账号已掉 G4（或降级 Free），清除残留 Argon 缓存组
+    // Google 已取消单独的 Argon 配额池；清理历史上残留的 Argon 缓存组，不再从 g4_argon_quotas.json 注入假独立池
 
     const diskGroups = result?.quota_groups;
 
     if (Array.isArray(diskGroups)) {
 
-      if (hasLiveModelsList && !liveSupportsG4) {
+      const filteredGroups = diskGroups.filter((g: any) => !this.isLegacyArgonGroup(g));
 
-        const filteredGroups = diskGroups.filter((g: any) => !this.isArgonGroup(g));
+      if (filteredGroups.length !== diskGroups.length) {
 
-        if (filteredGroups.length !== diskGroups.length) {
+        result = {
 
-          result = {
+          ...(result || {}),
 
-            ...(result || {}),
+          quota_groups: filteredGroups,
 
-            quota_groups: filteredGroups,
-
-          };
-
-        }
-
-      } else {
-
-        const hasArgon = diskGroups.some((g: any) => this.isArgonGroup(g));
-
-        if (!hasArgon) {
-
-          const persistentArgon = this.getG4ArgonPersistentGroup(accountId);
-
-          if (persistentArgon) {
-
-            result = {
-
-              ...(result || {}),
-
-              quota_groups: [...diskGroups, persistentArgon],
-
-            };
-
-          }
-
-        }
+        };
 
       }
 
@@ -926,7 +764,7 @@ export class AntigravityService {
 
     let lastError: string | undefined;
 
-    let preservedArgonGroup: any = null;
+    let preSubscriptionTier: string | null = null;
 
     if (fs.existsSync(detailPath)) {
 
@@ -936,13 +774,9 @@ export class AntigravityService {
 
         email = preDetail?.email;
 
-        const preGroups = preDetail?.quota?.quota_groups;
+        if (typeof preDetail?.quota?.subscription_tier === 'string' && preDetail.quota.subscription_tier.trim()) {
 
-        if (Array.isArray(preGroups)) {
-
-          preservedArgonGroup =
-
-            preGroups.find((g: any) => this.isArgonGroup(g)) || null;
+          preSubscriptionTier = preDetail.quota.subscription_tier;
 
         }
 
@@ -974,105 +808,67 @@ export class AntigravityService {
 
     }
 
-    // 若为当前激活账号，尝试从本地运行中的 agy.exe --hub RPC 读取独立 Gemini 4 Argon 周限额桶；
-
-    // 若账号已失去 G4 / Opus 5.5 权限，则清理残留 Argon 组与持久化记录；否则保留未过期的独立 Argon 桶。
-
-    const persistentArgon = this.getG4ArgonPersistentGroup(accountId);
-
-    const validPreservedArgon = (() => {
-
-      if (!preservedArgonGroup) return null;
-
-      const b = Array.isArray(preservedArgonGroup.buckets)
-
-        ? preservedArgonGroup.buckets[0]
-
-        : null;
-
-      if (b) {
-
-        const frac =
-
-          typeof b.remaining_fraction === 'number'
-
-            ? b.remaining_fraction
-
-            : b.remainingFraction ?? 0;
-
-        const rTime = b.reset_time || b.resetTime || '';
-
-        if (frac < 1 && isQuotaResetExpired(rTime)) {
-
-          return null;
-
-        }
-
-      }
-
-      return preservedArgonGroup;
-
-    })();
-
-    const argonToRestore = persistentArgon || validPreservedArgon;
-
     const isCurrentAcc = accountId === this.getCurrentAccountId();
 
     if (isCurrentAcc && !options?.skipHubSync) {
 
       await this.syncActiveAccountFromAgyHub(accountId, true).catch(() => {});
 
-    } else if (fs.existsSync(detailPath)) {
+    }
+
+    if (fs.existsSync(detailPath)) {
 
       try {
 
         const postDetail = JSON.parse(fs.readFileSync(detailPath, 'utf-8'));
 
-        const postModels = Array.isArray(postDetail?.quota?.models) ? postDetail.quota.models : [];
+        let detailModified = false;
 
-        const postHasLiveModels = postModels.length > 0;
+        // 清理旧版残留的独立 Argon 组与 g4_argon_quotas.json 记录
 
-        const postSupportsG4 = hasLiveG4Models(postModels);
+        this.deleteG4ArgonPersistentEntry(accountId);
 
-        if (postHasLiveModels && !postSupportsG4) {
+        if (Array.isArray(postDetail?.quota?.quota_groups)) {
 
-          // 该账号在云端 live models 中已无 G4 / Opus 5.5，移除旧 Argon 缓存组及持久化索引
+          const cleaned = postDetail.quota.quota_groups.filter(
 
-          this.deleteG4ArgonPersistentEntry(accountId);
-
-          if (Array.isArray(postDetail?.quota?.quota_groups)) {
-
-            const cleaned = postDetail.quota.quota_groups.filter(
-
-              (g: any) => !this.isArgonGroup(g)
-
-            );
-
-            if (cleaned.length !== postDetail.quota.quota_groups.length) {
-
-              postDetail.quota.quota_groups = cleaned;
-
-              fs.writeFileSync(detailPath, JSON.stringify(postDetail, null, 2), 'utf-8');
-
-            }
-
-          }
-
-        } else if (argonToRestore && Array.isArray(postDetail?.quota?.quota_groups)) {
-
-          const hasArgonNow = postDetail.quota.quota_groups.some((g: any) =>
-
-            this.isArgonGroup(g)
+            (g: any) => !this.isLegacyArgonGroup(g)
 
           );
 
-          if (!hasArgonNow) {
+          if (cleaned.length !== postDetail.quota.quota_groups.length) {
 
-            postDetail.quota.quota_groups.push(argonToRestore);
+            postDetail.quota.quota_groups = cleaned;
 
-            fs.writeFileSync(detailPath, JSON.stringify(postDetail, null, 2), 'utf-8');
+            detailModified = true;
 
           }
+
+        }
+
+        // 旧版 agy-switch CLI 刷新时可能把 subscription_tier 覆盖成 null；保留原有有效档位（若已降级 Free，resolveTier 仍会依据无 5h 桶正确判定）
+
+        if (
+
+          preSubscriptionTier &&
+
+          postDetail?.quota &&
+
+          !postDetail.quota.is_forbidden &&
+
+          (postDetail.quota.subscription_tier === null || postDetail.quota.subscription_tier === undefined || postDetail.quota.subscription_tier === '')
+
+        ) {
+
+          postDetail.quota.subscription_tier = preSubscriptionTier;
+
+          detailModified = true;
+
+        }
+
+        if (detailModified) {
+
+          fs.writeFileSync(detailPath, JSON.stringify(postDetail, null, 2), 'utf-8');
 
         }
 
@@ -1249,11 +1045,7 @@ export class AntigravityService {
   }
 
   /**
-
-   * 从本地运行中的 agy.exe --hub RPC 读取最新三组配额（含独立的 Gemini 4 Argon 周限额桶 gemini-argon-wtu-weekly）
-
-   * 并回写至当前激活账号详情文件，弥补 agy-switch CLI 未返回 Argon 独立桶的问题。
-
+   * 从本地运行中的 agy.exe --hub RPC 读取最新配额组并回写至当前激活账号详情文件。
    */
 
   public async syncActiveAccountFromAgyHub(
@@ -1382,21 +1174,7 @@ export class AntigravityService {
 
         }));
 
-        const argonBucket = normalizedGroups
-
-          .flatMap((g: any) => (Array.isArray(g?.buckets) ? g.buckets : []))
-
-          .find((b: any) => String(b?.bucket_id ?? '').includes('argon'));
-
-        if (argonBucket && detail.email) {
-
-          this.saveG4ArgonPersistentGroup(currentId, detail.email, argonBucket);
-
-        } else {
-
-          this.deleteG4ArgonPersistentEntry(currentId);
-
-        }
+        this.deleteG4ArgonPersistentEntry(currentId);
 
         if (!detail.quota || typeof detail.quota !== 'object') {
 
@@ -1662,7 +1440,7 @@ export class AntigravityService {
 
     this.ensureWatchers();
 
-    // 尝试从本地运行中的 agy.exe --hub 同步最新三组配额（含独立 Gemini 4 Argon 周限额桶，内部带 8s 节流）
+    // 尝试从本地运行中的 agy.exe --hub 同步最新配额组（内部带 8s 节流）
 
     await this.syncActiveAccountFromAgyHub().catch(() => {});
 
@@ -2007,22 +1785,6 @@ export class AntigravityService {
     }
 
   }
-
-  /**
-
-   * 纯原生无依赖账号切换：
-
-   * 即使系统未安装 agy-switch.exe 或 CLI 报错，插件也能独立完成全流程切换。
-
-   * 1. 检索目标账号（按 id 或 email）
-
-   * 2. 更新 ~/.antigravity_tools/accounts.json 中的 current_account_id 与 last_used
-
-   * 3. 更新 ~/.antigravity_tools/accounts/<id>.json 中的 last_used
-
-   * 4. 直写 ~/.gemini/jetski-standalone-oauth-token 凭据文件（供核心后台进程读取）
-
-   */
 
   /**
    * 纯原生无依赖账号切换：

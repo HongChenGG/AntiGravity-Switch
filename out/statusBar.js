@@ -60,16 +60,8 @@ class StatusBarController {
         const primary = (0, utils_1.pickPrimaryGeminiFamily)(families);
         const gemini4 = (0, utils_1.pickGemini4Family)(families);
         const currentSummary = status.account ? (0, accountQuota_1.summarizeAccount)(status.account) : null;
-        // 模型级兜底：Google 尚未拆分 G4 独立配额组、但 models 里出现 gemini-4 条目时，
-        // 用该模型的剩余百分比展示 G4
-        let g4ModelFraction = null;
-        if (!gemini4 && status.account?.quota?.models?.length) {
-            const g4Model = status.account.quota.models.find((m) => (0, utils_1.isGemini4ModelName)(m.name));
-            if (g4Model) {
-                g4ModelFraction =
-                    g4Model.observed_remaining_fraction ?? g4Model.percentage / 100;
-            }
-        }
+        // 仅当云端仍返回独立 Gemini 4 配额组时追加 G4 独立段；
+        // 合并至统一 Gemini Models 池后，G4 与 3.8 共用主显的 5h/周 进度，不再重复追加
         let fiveHourGeminiFraction = primary?.fiveHour ?? null;
         let weeklyGeminiFraction = primary?.weekly ?? null;
         // 无 quota_groups 时（例如 GCP Standard 账号），利用 summarizeAccount 优先提取 3.8 模型配额
@@ -86,34 +78,42 @@ class StatusBarController {
         const todayTokens = (0, utils_1.formatTokens)(status.stats?.today?.total_tokens ?? 0);
         const fiveHourPercentStr = fiveHourGeminiFraction !== null ? (0, utils_1.formatPercent)(fiveHourGeminiFraction) : '--';
         const weeklyPercentStr = weeklyGeminiFraction !== null ? (0, utils_1.formatPercent)(weeklyGeminiFraction) : '--';
-        // Gemini 4 追加段（仅当与基础 Gemini 并存时；5h/周 顺序与前文一致）
-        // 优先独立配额族；无独立族时回退模型级百分比（仅 5h 数字）
-        const g4Five = gemini4 ? gemini4.fiveHour : g4ModelFraction;
-        const g4Weekly = gemini4 ? gemini4.weekly : null;
-        const g4Compact = primary?.key === 'gemini' && g4Five !== null
-            ? ` | G4${(g4Weekly !== null ? g4Weekly : g4Five) <= 0.1 ? '⚠' : ''} ${(0, utils_1.formatPercent)(g4Five)}${g4Weekly !== null ? `/${(0, utils_1.formatPercent)(g4Weekly)}` : ''}`
-            : '';
-        const g4Full = primary?.key === 'gemini' && (g4Five !== null || g4Weekly !== null)
-            ? ` | G4 5h ${(0, utils_1.formatPercent)(g4Five)} | G4 周 ${(0, utils_1.formatPercent)(g4Weekly)}`
-            : '';
+        // 动态附加其他非主 Gemini、非 Claude 的独立配额组（例如未来 Google 新增或拆分的新池）
+        const extraNonClaude = families.filter((f) => f.key !== primary?.key && f.role !== 'claude');
+        const extraCompact = extraNonClaude
+            .map((f) => {
+            const tag = f.key === 'gemini-4' ? 'G4' : f.displayName.slice(0, 6);
+            const lowMark = (f.weekly !== null ? f.weekly : f.fiveHour ?? 1) <= 0.1 ? '⚠' : '';
+            const val = f.fiveHour !== null && f.weekly !== null
+                ? `${(0, utils_1.formatPercent)(f.fiveHour)}/${(0, utils_1.formatPercent)(f.weekly)}`
+                : (0, utils_1.formatPercent)(f.fiveHour ?? f.weekly);
+            return ` | ${tag}${lowMark} ${val}`;
+        })
+            .join('');
+        const extraFull = extraNonClaude
+            .map((f) => {
+            const tag = f.key === 'gemini-4' ? 'G4' : f.displayName.slice(0, 6);
+            return ` | ${tag} 5h ${(0, utils_1.formatPercent)(f.fiveHour)} | ${tag} 周 ${(0, utils_1.formatPercent)(f.weekly)}`;
+        })
+            .join('');
         // 若只有 Gemini 4 配额组（无基础组），直接以 G4 为主显数据
         const label = primary?.key === 'gemini-4' ? '反重力G4' : '反重力';
         switch (displayFormat) {
             case 'compact':
-                this.statusBarItem.text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h)${g4Compact}`;
+                this.statusBarItem.text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h)${extraCompact}`;
                 break;
             case '5h-only':
-                this.statusBarItem.text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h)${g4Compact} | 今日 ${todayTokens}`;
+                this.statusBarItem.text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h)${extraCompact} | 今日 ${todayTokens}`;
                 break;
             case 'full':
-                this.statusBarItem.text = `$(sparkle) ${label}: 5h ${fiveHourPercentStr} | 周 ${weeklyPercentStr}${g4Full} | 今日 ${todayTokens}`;
+                this.statusBarItem.text = `$(sparkle) ${label}: 5h ${fiveHourPercentStr} | 周 ${weeklyPercentStr}${extraFull} | 今日 ${todayTokens}`;
                 break;
             case 'standard':
             default:
-                this.statusBarItem.text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h) | 周 ${weeklyPercentStr}${g4Compact} | 今日 ${todayTokens}`;
+                this.statusBarItem.text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h) | 周 ${weeklyPercentStr}${extraCompact} | 今日 ${todayTokens}`;
                 break;
         }
-        // 预警配色：基础 Gemini 与 Gemini 4 任一族触线即告警（同时覆盖 models-only 账号）
+        // 预警配色：基础 Gemini 触线告警（同时覆盖 models-only 账号）
         const watched = [];
         if (primary) {
             watched.push(primary);
@@ -121,13 +121,13 @@ class StatusBarController {
         else if (fiveHourGeminiFraction !== null || weeklyGeminiFraction !== null) {
             watched.push({
                 key: 'gemini',
+                role: 'gemini',
                 displayName: 'Gemini',
                 fiveHour: fiveHourGeminiFraction,
                 weekly: weeklyGeminiFraction,
             });
         }
-        // 注意：Gemini 4 Argon 是独立周池，不参与底色告警（否则 G4 余量低会让整条状态栏常红，
-        // 而显示的 3.8 数字明明充足）；G4 偏低时仅在文字后加 ⚠ 提示。
+        // 仅主显 Gemini 组参与底色告警（额外独立配额组仅在文字后加 ⚠ 提示）
         const anyLow = watched.some((f) => (f.fiveHour !== null && f.fiveHour <= 0.05) ||
             (f.weekly !== null && f.weekly <= 0.1));
         const anyWarn = watched.some((f) => (f.fiveHour !== null && f.fiveHour <= 0.2) ||
@@ -165,31 +165,36 @@ class StatusBarController {
             : '🔴 未检测到后台进程';
         md.appendMarkdown(`- **当前账号**: \`${email}\`\n`);
         md.appendMarkdown(`- **订阅等级**: \`${tierLabel}\`\n`);
+        if (currentSummary?.availableModels?.length) {
+            const modelsPreview = currentSummary.availableModels.slice(0, 8).join(' · ');
+            const moreCount = currentSummary.availableModels.length > 8
+                ? ` 等 ${currentSummary.availableModels.length} 个`
+                : '';
+            md.appendMarkdown(`- **可用模型**: ${modelsPreview}${moreCount}\n`);
+        }
         md.appendMarkdown(`- **核心引擎**: \`agy.exe\` ${processStatus}\n`);
         // 账号池整体剩余可用概览
         if (poolSummaries && poolSummaries.length > 0) {
             const pool = (0, accountQuota_1.computePoolStats)(poolSummaries);
             const coolingBit = pool.rateLimited > 0 ? ` · 限流冷却 \`${pool.rateLimited}\`` : '';
-            md.appendMarkdown(`- **账号池余量**: 总计 \`${pool.total}\` · **3.8 可用** \`${pool.usableGemini}\` · **G4 可用** \`${pool.usableG4}\`${coolingBit}\n`);
+            const g4Bit = pool.totalG4 > 0 ? ` · **高阶 G4 可用** \`${pool.usableG4}/${pool.totalG4}\`` : '';
+            md.appendMarkdown(`- **账号池余量**: 总计 \`${pool.total}\` · **Gemini 可用** \`${pool.usableGemini}\`${g4Bit}${coolingBit}\n`);
         }
         md.appendMarkdown('\n');
-        // 配额族摘要（含 Gemini 4 与重置倒计时）
+        // 动态配额族摘要（展示云端返回的全部组与重置倒计时）
         for (const f of families) {
-            if (f.key === 'claude-gpt') {
-                continue;
-            }
             const r5 = f.fiveHourReset ? ` (${(0, accountQuota_1.formatResetStatusText)(f.fiveHourReset)})` : '';
             const rw = f.weeklyReset ? ` (${(0, accountQuota_1.formatResetStatusText)(f.weeklyReset)})` : '';
             md.appendMarkdown(`- **${f.displayName}**: 5h \`${(0, utils_1.formatPercent)(f.fiveHour)}\`${r5} · 周 \`${(0, utils_1.formatPercent)(f.weekly)}\`${rw}\n`);
         }
-        if (families.some((f) => f.key !== 'claude-gpt')) {
+        if (families.length > 0) {
             md.appendMarkdown('\n');
         }
         else if (currentSummary && currentSummary.effectiveGeminiPct !== null) {
             const rStr = currentSummary.geminiResetTime
                 ? ` (${(0, accountQuota_1.formatResetStatusText)(currentSummary.geminiResetTime)})`
                 : '';
-            md.appendMarkdown(`- **Gemini 3.8**: 可用 \`${currentSummary.effectiveGeminiPct}%\`${rStr}\n\n`);
+            md.appendMarkdown(`- **Gemini**: 可用 \`${currentSummary.effectiveGeminiPct}%\`${rStr}\n\n`);
         }
         // Quota details
         md.appendMarkdown('---\n');

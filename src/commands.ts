@@ -59,7 +59,7 @@ export class CommandController {
       {
         id: 'switch-account',
         label: `$(account) 👥 切换反重力账号 & 查看各号剩余额度${email}`,
-        description: '置顶 🔥 Gemini 4 + Opus 5.5 账号，实时查看 5h/周限额与多久重置',
+        description: '置顶高阶 Pro 可用账号，实时查看 5h/周限额与动态可用模型',
       },
       {
         id: 'refresh-all-quotas',
@@ -171,7 +171,7 @@ export class CommandController {
           const freshSummaries = await this.service.fetchAccountSummaries(true);
           const pool = computePoolStats(freshSummaries);
           vscode.window.showInformationMessage(
-            `已刷新 ${result.total} 个账号额度（成功 ${result.succeeded}）：🔥 G4 可用 ${pool.usableG4}/${pool.totalG4} 个，3.8 可用 ${pool.usableGemini} 个！`
+            `已刷新 ${result.total} 个账号额度（成功 ${result.succeeded}）：🔥 高阶可用 ${pool.usableG4}/${pool.totalG4} 个，Gemini 可用 ${pool.usableGemini} 个！`
           );
         }
       }
@@ -243,9 +243,9 @@ export class CommandController {
     }
     if (rank === 1) {
       if (acc.hasGemini4) {
-        return `🔥 支持 Gemini 4 + Opus 5.5 可用账号 (${pool.usableG4}/${pool.totalG4} 可用)`;
+        return `🔥 高阶 Pro 可用账号 (${pool.usableG4}/${pool.totalG4} 可用)`;
       }
-      return '⚡ Gemini 3.8 + Claude 4.6 可用付费账号';
+      return '⚡ 普通 Pro 可用账号';
     }
     if (rank === 2) {
       return `⏳ 限流冷却中付费账号 (${pool.rateLimited} 个 · 自动显示恢复倒计时)`;
@@ -291,7 +291,7 @@ export class CommandController {
           {
             isRefreshAction: true,
             label: '$(sync) 刷新全部账号最新剩余额度',
-            description: `并发查询全部 ${pool.total} 个账号 5h/周限额、多久重置与 🔥 G4 可用状态 (当前 G4 可用 ${pool.usableG4}/${pool.totalG4} · 3.8 可用 ${pool.usableGemini})`,
+            description: `并发查询全部 ${pool.total} 个账号 5h/周限额、多久重置与动态可用模型 (高阶可用 ${pool.usableG4}/${pool.totalG4} · Gemini 可用 ${pool.usableGemini})`,
             alwaysShow: true,
           },
         ];
@@ -317,7 +317,7 @@ export class CommandController {
 
         const chosen = await vscode.window.showQuickPick(items, {
           placeHolder:
-            '选择要切换的账号（🔥G4+Opus5.5 已置顶 | 🟢充足 🟡偏低 🔴限流冷却 ⚪免费；输入 G4 / Pro 可筛选）',
+            '选择要切换的账号（高阶账号已置顶 | 🟢充足 🟡偏低 🔴限流冷却 ⚪免费；支持按邮箱或模型名筛选）',
           matchOnDescription: true,
           matchOnDetail: true,
         });

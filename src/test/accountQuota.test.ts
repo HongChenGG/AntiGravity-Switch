@@ -336,8 +336,8 @@ test('2.3 Standard Pro with internal background model gemini-4-hydrogen-sonar (g
   const resetWeekly = isoAfterHours(72);
 
   const accWithSonar = makeAccount({
-    id: 'hongchen-case',
-    email: 'hongchen2174@gmail.com',
+    id: 'sonar-case',
+    email: 'sonar-case@example.com',
     quota: {
       subscription_tier: 'Google AI Pro',
       models: [
@@ -1094,7 +1094,7 @@ test('8.1 Dashboard Account Pool HTML renderer: renders G4 independent pool, res
   const g4Current = summarizeAccount(
     makeAccount({
       id: 'acc-g4-cur',
-      email: 'hollimas723@gmail.com',
+      email: 'g4-pool-cur@example.com',
       is_current: true,
       quota: {
         subscription_tier: 'Google AI Pro',
@@ -1185,7 +1185,7 @@ test('9.1 Downgraded-to-Free and Dropped-G4 Pro accounts move out of G4 to their
   const downgradedFree = summarizeAccount(
     makeAccount({
       id: 'downgraded-free',
-      email: 'kiaodg2@gmail.com',
+      email: 'downgraded-free@example.com',
       is_gcp_tos: false,
       project_id: 'aicode-consumers',
       quota: {
@@ -1247,7 +1247,7 @@ test('9.1 Downgraded-to-Free and Dropped-G4 Pro accounts move out of G4 to their
   const droppedG4Pro = summarizeAccount(
     makeAccount({
       id: 'dropped-g4-pro',
-      email: 'dropped-g4@gmail.com',
+      email: 'dropped-g4@example.com',
       is_gcp_tos: false,
       quota: {
         subscription_tier: 'Google AI Pro',
@@ -1311,7 +1311,8 @@ test('9.1 Downgraded-to-Free and Dropped-G4 Pro accounts move out of G4 to their
   assert.deepStrictEqual(classifyAccountPoolFilters(droppedG4Pro), ['all', 'pro']);
 
   const html = renderAccountPoolSection([droppedG4Pro, downgradedFree], BASE_NOW_MS);
-  assert.ok(html.includes('Gemini 3.8 + Opus 4.6'));
+  assert.ok(html.includes('Gemini 3.8 Flash'));
+  assert.ok(html.includes('Claude Opus 4.6'));
   assert.ok(!html.includes('G4 Argon + Opus 5.5'));
   assert.ok(html.includes('🆓 Starter 基础体验'));
   assert.ok(html.includes('data-action="toggle-disable"'));
@@ -1346,7 +1347,7 @@ test('9.2 Exhausted G4 (0%), expired G4 cache, usableG4 counts, status emoji, so
   const g4ExhaustedPartial = summarizeAccount(
     makeAccount({
       id: 'g4-exhausted',
-      email: 'hollimas723@gmail.com',
+      email: 'g4-exhausted-partial@example.com',
       quota: {
         subscription_tier: 'Google AI Pro',
         models: [{ name: 'claude-opus-5-5-high', percentage: 100, reset_time: isoAfterHours(3) }],
@@ -1458,6 +1459,269 @@ test('9.2 Exhausted G4 (0%), expired G4 cache, usableG4 counts, status emoji, so
   );
   assert.ok(!expiredQp.description.includes('已重置后重置'));
   assert.ok(!expiredQp.detail.includes('已重置重置'));
+});
+
+// ============================================================================
+// 10. Unified Gemini Pool (No Separate Argon Pool) & *-disabled Exclusion
+// ============================================================================
+
+test('10.1 Unified Gemini Pool: Argon/Carbon/Neon + Opus 5.5 share Gemini 5h/weekly pool cleanly without separate Argon group', () => {
+  const { renderAccountPoolSection } =
+    require('../dashboardAccountPool') as typeof import('../dashboardAccountPool');
+  const {
+    isGemini4UsageModelName,
+    extractGemini4UsageFromModels,
+  } = require('../accountQuota') as typeof import('../accountQuota');
+
+  const reset5h = isoAfterHours(4);
+  const resetWeekly = isoAfterHours(140);
+
+  const g4Shared = summarizeAccount(
+    makeAccount({
+      id: 'g4-shared-pro',
+      email: 'g4-shared@example.com',
+      quota: {
+        subscription_tier: 'Google AI Pro',
+        models: [
+          { name: 'gemini-4-argon-high', display_name: 'Gemini 4 Argon (High)', percentage: 97, reset_time: reset5h },
+          { name: 'gemini-4-carbon-high', display_name: 'Gemini 4 Carbon (High)', percentage: 97, reset_time: reset5h },
+          {
+            name: 'gemini-4-neon-high',
+            display_name: 'Gemini 4 Neon (High)',
+            quota_bucket_id: 'gemini-weekly',
+            percentage: 92,
+            reset_time: resetWeekly,
+          },
+          {
+            name: 'gemini-4-hydrogen-high',
+            display_name: 'Gemini 4 Hydrogen (High)',
+            quota_bucket_id: 'gemini-weekly',
+            percentage: 92,
+            reset_time: resetWeekly,
+          },
+          { name: 'claude-opus-5-5-high', display_name: 'Claude Opus 5.5 (High)', quota_bucket_id: '3p-5h', percentage: 100, reset_time: reset5h },
+        ],
+        quota_groups: [
+          {
+            display_name: 'Gemini Models',
+            buckets: [
+              { bucket_id: 'gemini-5h', window: '5h', remaining_fraction: 0.9698, reset_time: reset5h },
+              { bucket_id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.9168, reset_time: resetWeekly },
+            ],
+          },
+          {
+            display_name: 'Claude and GPT models',
+            buckets: [
+              { bucket_id: '3p-5h', window: '5h', remaining_fraction: 1.0, reset_time: reset5h },
+              { bucket_id: '3p-weekly', window: 'weekly', remaining_fraction: 1.0, reset_time: resetWeekly },
+            ],
+          },
+        ],
+      },
+    }),
+    BASE_NOW_MS
+  );
+
+  assert.strictEqual(g4Shared.hasGemini4, true);
+  assert.strictEqual(g4Shared.g4SharesGeminiPool, true);
+  assert.strictEqual(g4Shared.g4FiveHourPct, 97);
+  assert.strictEqual(g4Shared.g4WeeklyPct, 92);
+  assert.strictEqual(g4Shared.g4Pct, 92);
+  assert.strictEqual(g4Shared.g4ResetTime, reset5h);
+  assert.strictEqual(getAccountStatusEmoji(g4Shared), '🟢');
+
+  const g4SharedExhausted = summarizeAccount(
+    makeAccount({
+      id: 'g4-shared-exhausted',
+      email: 'g4-exhausted@example.com',
+      quota: {
+        subscription_tier: 'Google AI Pro',
+        models: [
+          { name: 'gemini-4-argon-high', percentage: 0, reset_time: resetWeekly },
+          { name: 'claude-opus-5-5-high', percentage: 0, reset_time: resetWeekly },
+        ],
+        quota_groups: [
+          {
+            display_name: 'Gemini Models',
+            buckets: [
+              { bucket_id: 'gemini-5h', window: '5h', remaining_fraction: 1.0, reset_time: reset5h },
+              { bucket_id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0, reset_time: resetWeekly },
+            ],
+          },
+        ],
+      },
+    }),
+    BASE_NOW_MS
+  );
+  assert.strictEqual(g4SharedExhausted.hasGemini4, true);
+  assert.strictEqual(g4SharedExhausted.g4SharesGeminiPool, true);
+  assert.strictEqual(g4SharedExhausted.g4Pct, 0);
+  assert.strictEqual(g4SharedExhausted.isRateLimited, true);
+  assert.strictEqual(getAccountStatusEmoji(g4SharedExhausted), '🔴');
+
+  const pool = computePoolStats([g4Shared, g4SharedExhausted]);
+  assert.strictEqual(pool.totalG4, 2);
+  assert.strictEqual(pool.usableG4, 1);
+
+  const qp = formatAccountQuickPickDisplay(g4Shared, BASE_NOW_MS);
+  assert.ok(!qp.description.includes('独立池'));
+  assert.ok(qp.description.includes('Gemini(含G4): 97%(5h)/92%(周)'));
+  assert.ok(!qp.detail.includes('共享Gemini池'));
+  assert.ok(qp.detail.includes('Gemini(含G4/3.8): 5h 97%'));
+
+  const html = renderAccountPoolSection([g4Shared, g4SharedExhausted], BASE_NOW_MS);
+  assert.ok(!html.includes('G4 共享池'));
+  assert.ok(!html.includes('高阶能力 / 独立池'));
+  assert.ok(html.includes('Gemini 4 Argon'));
+  assert.ok(html.includes('🔥 G4 Pro 可用: 1 / 2'));
+  assert.ok(!html.includes('切入 IDE 后直读余量'));
+
+  // Token usage helper covers Hydrogen / Neon / Carbon / Argon while excluding disabled & sonar
+  assert.strictEqual(isGemini4UsageModelName('Gemini 4 Hydrogen (High)'), true);
+  assert.strictEqual(isGemini4UsageModelName('Orchestrator (Neon)'), true);
+  assert.strictEqual(isGemini4UsageModelName('gemini-4-argon-disabled'), false);
+  assert.strictEqual(isGemini4UsageModelName('gemini-4-hydrogen-sonar'), false);
+  const usage = extractGemini4UsageFromModels([
+    { model: 'Gemini 4 Hydrogen (High)', input_tokens: 100, output_tokens: 50, cached_tokens: 0, total_tokens: 150, request_count: 2 },
+    { model: 'Gemini 3.8 Flash (High)', input_tokens: 200, output_tokens: 50, cached_tokens: 0, total_tokens: 250, request_count: 1 },
+  ]);
+  assert.strictEqual(usage.totalTokens, 150);
+  assert.strictEqual(usage.requestCount, 2);
+});
+
+test('10.2 *-disabled placeholder models and Hydrogen-only models never falsely trigger G4 Pro capability', () => {
+  const reset5h = isoAfterHours(4);
+  const resetWeekly = isoAfterHours(140);
+
+  const ordinaryProWithDisabledG4 = summarizeAccount(
+    makeAccount({
+      id: 'ordinary-pro-disabled-g4',
+      email: 'pro-disabled-g4@example.com',
+      quota: {
+        subscription_tier: 'Google AI Pro',
+        models: [
+          { name: 'gemini-4-argon-disabled', display_name: 'Gemini 4 Argon', percentage: 0, reset_time: '' },
+          { name: 'gemini-4-carbon-disabled', display_name: 'Gemini 4 Carbon', percentage: 0, reset_time: '' },
+          { name: 'gemini-4-neon-disabled', display_name: 'Gemini 4 Neon', percentage: 0, reset_time: '' },
+          { name: 'gemini-4-hydrogen-high', display_name: 'Gemini 4 Hydrogen (High)', quota_bucket_id: 'gemini-5h', percentage: 100, reset_time: reset5h },
+          { name: 'gemini-3.8-flash-high', display_name: 'Gemini 3.8 Flash (High)', quota_bucket_id: 'gemini-5h', percentage: 100, reset_time: reset5h },
+          { name: 'claude-opus-4-6-thinking', display_name: 'Claude Opus 4.6 (Thinking)', quota_bucket_id: '3p-5h', percentage: 100, reset_time: reset5h },
+        ],
+        quota_groups: [
+          {
+            display_name: 'Gemini Models',
+            buckets: [
+              { bucket_id: 'gemini-5h', window: '5h', remaining_fraction: 1.0, reset_time: reset5h },
+              { bucket_id: 'gemini-weekly', window: 'weekly', remaining_fraction: 1.0, reset_time: resetWeekly },
+            ],
+          },
+        ],
+      },
+    }),
+    BASE_NOW_MS
+  );
+
+  assert.strictEqual(ordinaryProWithDisabledG4.hasGemini4, false);
+  assert.strictEqual(ordinaryProWithDisabledG4.g4Pct, null);
+  assert.strictEqual(ordinaryProWithDisabledG4.tierKind, 'pro');
+  assert.deepStrictEqual(ordinaryProWithDisabledG4.capabilityTags, ['Opus', '3.8']);
+
+  // Free account with legacy "free-tier" and *-disabled + hydrogen must remain Free!
+  const freeWithDisabledG4 = summarizeAccount(
+    makeAccount({
+      id: 'free-disabled-g4',
+      email: 'starter-disabled@example.com',
+      project_id: 'aicode-consumers',
+      is_gcp_tos: false,
+      quota: {
+        subscription_tier: 'free-tier',
+        models: [
+          { name: 'gemini-4-argon-disabled', display_name: 'Gemini 4 Argon', percentage: 0, reset_time: '' },
+          { name: 'gemini-4-hydrogen-high', display_name: 'Gemini 4 Hydrogen (High)', quota_bucket_id: 'gemini-weekly', percentage: 100, reset_time: resetWeekly },
+          { name: 'claude-opus-4-6-thinking', display_name: 'Claude Opus 4.6 (Thinking)', quota_bucket_id: '3p-weekly', percentage: 100, reset_time: resetWeekly },
+        ],
+        quota_groups: [
+          {
+            display_name: 'Gemini Models',
+            buckets: [
+              { bucket_id: 'gemini-weekly', window: 'weekly', remaining_fraction: 1.0, reset_time: resetWeekly },
+            ],
+          },
+        ],
+      },
+    }),
+    BASE_NOW_MS
+  );
+  assert.strictEqual(freeWithDisabledG4.isFreeTier, true);
+  assert.strictEqual(freeWithDisabledG4.hasGemini4, false);
+});
+
+test('10.3 Dynamic models & quota groups: future unknown models/groups are parsed without hardcoding', () => {
+  const { extractAvailableModelNames } =
+    require('../accountQuota') as typeof import('../accountQuota');
+
+  const futureNames = extractAvailableModelNames([
+    { name: 'gemini-5-pro-high', display_name: 'Gemini 5 Pro (High)', percentage: 90, reset_time: '' },
+    { name: 'gemini-5-pro-low', display_name: 'Gemini 5 Pro (Low)', percentage: 90, reset_time: '' },
+    { name: 'claude-opus-6-thinking', display_name: 'Claude Opus 6 (Thinking)', percentage: 100, reset_time: '' },
+    { name: 'gemini-4-argon-disabled', display_name: 'Gemini 4 Argon', percentage: 0, reset_time: '' },
+    { name: 'gemini-4-hydrogen-sonar', percentage: 90, reset_time: '' },
+    { name: 'tab_jump_flash_lite_preview', percentage: 100, reset_time: '' },
+  ]);
+  assert.deepStrictEqual(futureNames, ['Gemini 5 Pro', 'Claude Opus 6']);
+
+  const futureFams = extractQuotaFamiliesFromRaw([
+    {
+      display_name: 'Gemini Models',
+      description: 'Models within this group: Gemini 5 Pro, Gemini 4 Hydrogen',
+      buckets: [{ bucket_id: 'gemini-5h', window: '5h', remaining_fraction: 0.95, reset_time: isoAfterHours(3) }],
+    },
+    {
+      display_name: 'Veo Video Models',
+      buckets: [{ bucket_id: 'veo-weekly', window: 'weekly', remaining_fraction: 0.8, reset_time: isoAfterHours(96) }],
+    },
+  ]);
+  assert.strictEqual(futureFams.length, 2);
+  assert.strictEqual(futureFams[0].displayName, 'Gemini Models');
+  assert.strictEqual(futureFams[1].displayName, 'Veo Video Models');
+  assert.strictEqual(futureFams[1].role, 'other');
+  assert.strictEqual(futureFams[1].weekly, 0.8);
+
+  const { renderAccountPoolSection } =
+    require('../dashboardAccountPool') as typeof import('../dashboardAccountPool');
+  const futureAcc = summarizeAccount(
+    makeAccount({
+      id: 'future-acc',
+      email: 'future@example.com',
+      quota: {
+        subscription_tier: 'Google AI Pro',
+        models: [
+          { name: 'gemini-5-pro-high', display_name: 'Gemini 5 Pro (High)', percentage: 95, reset_time: isoAfterHours(3) },
+          { name: 'claude-opus-6-thinking', display_name: 'Claude Opus 6 (Thinking)', percentage: 100, reset_time: isoAfterHours(3) },
+        ],
+        quota_groups: [
+          {
+            display_name: 'Gemini Models',
+            buckets: [{ bucket_id: 'gemini-5h', window: '5h', remaining_fraction: 0.95, reset_time: isoAfterHours(3) }],
+          },
+          {
+            display_name: 'Claude and GPT models',
+            buckets: [{ bucket_id: '3p-5h', window: '5h', remaining_fraction: 1.0, reset_time: isoAfterHours(3) }],
+          },
+          {
+            display_name: 'Veo Video Models',
+            buckets: [{ bucket_id: 'veo-weekly', window: 'weekly', remaining_fraction: 0.8, reset_time: isoAfterHours(96) }],
+          },
+        ],
+      },
+    }),
+    BASE_NOW_MS
+  );
+  const futureHtml = renderAccountPoolSection([futureAcc], BASE_NOW_MS);
+  assert.ok(futureHtml.includes('Gemini 5 Pro'));
+  assert.ok(futureHtml.includes('Opus 6'));
+  assert.ok(futureHtml.includes('Veo Video Models'));
+  assert.ok(futureHtml.includes('80%'));
 });
 
 async function runAll(): Promise<void> {

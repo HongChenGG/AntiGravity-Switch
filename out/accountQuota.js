@@ -4,6 +4,9 @@ exports.fractionToPct = fractionToPct;
 exports.modelToPct = modelToPct;
 exports.isExplicitGemini4ModelName = isExplicitGemini4ModelName;
 exports.isGemini4CapableModelName = isGemini4CapableModelName;
+exports.isGemini4UsageModelName = isGemini4UsageModelName;
+exports.extractGemini4UsageFromModels = extractGemini4UsageFromModels;
+exports.extractAvailableModelNames = extractAvailableModelNames;
 exports.isGemini38ModelName = isGemini38ModelName;
 exports.isClaudeModelName = isClaudeModelName;
 exports.isOpusModelName = isOpusModelName;
@@ -52,31 +55,119 @@ function modelToPct(model) {
     }
     return null;
 }
-/** 显式 Gemini 4 模型名识别（"Gemini 4 Argon (High)" / "gemini-4-argon-trial" / Argon 代号 / m400..m405） */
+/**
+ * 显式 Gemini 4 Pro 专属模型名识别（Argon / Carbon / Neon / m400..m405）。
+ * 排除内部 sonar / tiered 辅助管道以及 *-disabled 占位条目（如 gemini-4-argon-disabled）。
+ */
 function isExplicitGemini4ModelName(name) {
     if (!name)
         return false;
     const s = String(name).toLowerCase();
-    // 排除内部搜索/嵌入辅助管道（如 gemini-4-hydrogen-sonar、tiered 内部模型）
-    if (s.includes('sonar') || s.includes('tiered')) {
+    if (s.includes('sonar') || s.includes('tiered') || s.includes('disabled')) {
         return false;
     }
-    return /argon|\bm40[0-5]\b|gemini[\s\-_.]*4[\s\-_.]*argon/i.test(s);
+    return /\b(?:argon|carbon|neon)\b|gemini[\s\-_.]*4[\s\-_.]*(?:argon|carbon|neon)|\bm40[0-5]\b/i.test(s);
 }
 /**
- * 账号是否具备 Gemini 4 Argon + Claude 5.5 世代模型能力：
- * Google Antigravity 的 Gemini 4 Argon 白名单账号在 fetchAvailableModels 中以
- * claude-opus-5-5-* / claude-sonnet-5-5-*（或显式 gemini-4-argon / argon / m400..m405）为 1:1 指纹。
+ * 账号是否具备 Gemini 4 (Argon / Carbon / Neon) + Claude 5.5 世代模型能力：
+ * Google Antigravity 的 G4 Pro 白名单账号在 fetchAvailableModels 中具有
+ * 非 disabled 的 Argon/Carbon/Neon/m400..m405 或 claude-opus-5-5-* / claude-sonnet-5-5-*。
+ * 注意：gemini-4-hydrogen-* 对部分普通 Pro / Starter Free 也开放，且 *-disabled 仅作占位，均不计入 G4 Pro 权限指纹。
  */
 function isGemini4CapableModelName(name) {
     if (!name)
         return false;
     const s = String(name).toLowerCase();
-    // 排除内部搜索/嵌入辅助管道（如 gemini-4-hydrogen-sonar 等）
-    if (s.includes('sonar') || s.includes('tiered')) {
+    if (s.includes('sonar') || s.includes('tiered') || s.includes('disabled')) {
         return false;
     }
-    return (/argon|\bm40[0-5]\b|gemini[\s\-_.]*4[\s\-_.]*argon|opus[\s\-_.]*5[\s\-_.]*5|sonnet[\s\-_.]*5[\s\-_.]*5/i.test(s));
+    return (/\b(?:argon|carbon|neon)\b|gemini[\s\-_.]*4[\s\-_.]*(?:argon|carbon|neon)|\bm40[0-5]\b|opus[\s\-_.]*5[\s\-_.]*5|sonnet[\s\-_.]*5[\s\-_.]*5/i.test(s));
+}
+function isGemini4UsageModelName(name) {
+    if (!name)
+        return false;
+    const s = String(name).toLowerCase();
+    if (s.includes('sonar') || s.includes('tiered') || s.includes('disabled')) {
+        return false;
+    }
+    return (isExplicitGemini4ModelName(s) ||
+        /gemini[\s\-_.]*4\b|\bhydrogen\b/i.test(s));
+}
+function extractGemini4UsageFromModels(models) {
+    const list = (models || []).filter((m) => isGemini4UsageModelName(m.model));
+    return {
+        totalTokens: list.reduce((s, m) => s + (m.total_tokens || 0), 0),
+        requestCount: list.reduce((s, m) => s + (m.request_count || 0), 0),
+        models: list.map((m) => m.model),
+    };
+}
+/**
+ * 从云端/本地 models 列表中动态提取当前账号真实可用的模型家族名称：
+ * - 自动排除 *-disabled 占位、内部 sonar/tiered/tab_ 辅助管道
+ * - 剥离 (Low)/(Medium)/(High)/(XHigh)/(Thinking) 等思考档位后缀并去重
+ * - 不写死任何具体模型代号，后端下发什么就动态解析什么
+ */
+function extractAvailableModelNames(models) {
+    if (!Array.isArray(models) || models.length === 0) {
+        return [];
+    }
+    const seen = new Set();
+    const collected = [];
+    for (const m of models) {
+        const rawName = String(m.name || '').trim();
+        const rawDisp = String(m.display_name ?? m.displayName ?? '').trim();
+        const lowerName = rawName.toLowerCase();
+        if (!rawName && !rawDisp)
+            continue;
+        if (/disabled|sonar|tiered|\btab_/i.test(lowerName))
+            continue;
+        let label = rawDisp;
+        if (!label) {
+            // 无 display_name 时，从 slug 美化出可读名称
+            label = rawName
+                .replace(/-(?:xhigh|high|medium|low|minimal|thinking)$/i, '')
+                .replace(/(?<=\d)-(?=\d)/g, '.')
+                .split(/[-_]+/)
+                .filter(Boolean)
+                .map((w) => (/^gpt$/i.test(w) ? 'GPT' : w.charAt(0).toUpperCase() + w.slice(1)))
+                .join(' ');
+        }
+        else {
+            label = label
+                .replace(/\s*\((?:Low|Medium|High|XHigh|Minimal|Thinking)\)\s*$/i, '')
+                .trim();
+        }
+        if (!label)
+            continue;
+        const key = label.toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            collected.push(label);
+        }
+    }
+    // 动态按版本与系列排序（高版本 Gemini -> Claude Opus/Sonnet -> GPT -> 其他 -> 生图）
+    const modelSortScore = (label) => {
+        const l = label.toLowerCase();
+        const verMatch = /(\d+(?:\.\d+)?)/.exec(l);
+        const ver = verMatch ? parseFloat(verMatch[1]) : 0;
+        if (l.includes('image'))
+            return 10 + ver;
+        if (l.includes('gemini')) {
+            const isLite = l.includes('lite') ? -5 : 0;
+            return 1000 + ver * 20 + isLite;
+        }
+        if (l.includes('claude')) {
+            const opusBoost = l.includes('opus') ? 5 : 0;
+            return 500 + ver * 20 + opusBoost;
+        }
+        if (l.includes('gpt'))
+            return 300 + ver;
+        return 100 + ver;
+    };
+    return collected.sort((a, b) => {
+        const diff = modelSortScore(b) - modelSortScore(a);
+        return diff !== 0 ? diff : a.localeCompare(b);
+    });
 }
 function isGemini38ModelName(name) {
     return /gemini[\s\-_.]*3[\s\-_.]*8|gemini[\s\-_.]*3[\s\-_.]*1[\s\-_.]*pro/i.test(name || '');
@@ -145,13 +236,16 @@ function normalizeQuotaGroups(rawGroups) {
                 continue;
             if (Array.isArray(item.buckets)) {
                 const displayName = String(item.display_name ?? item.displayName ?? '');
+                const description = typeof item.description === 'string'
+                    ? item.description
+                    : undefined;
                 const buckets = [];
                 for (const b of item.buckets) {
                     const nb = normalizeRawBucketFields(b);
                     if (nb)
                         buckets.push(nb);
                 }
-                out.push({ display_name: displayName, buckets });
+                out.push({ display_name: displayName, description, buckets });
             }
             else {
                 const parsed = normalizeSingleBucket(item.bucket_id ?? item.bucketId ?? '', item);
@@ -169,13 +263,14 @@ function normalizeQuotaGroups(rawGroups) {
                 continue;
             if (Array.isArray(val.buckets)) {
                 const displayName = String(val.display_name ?? val.displayName ?? key);
+                const description = typeof val.description === 'string' ? val.description : undefined;
                 const buckets = [];
                 for (const b of val.buckets) {
                     const nb = normalizeRawBucketFields(b);
                     if (nb)
                         buckets.push(nb);
                 }
-                out.push({ display_name: displayName, buckets });
+                out.push({ display_name: displayName, description, buckets });
             }
             else {
                 const parsed = normalizeSingleBucket(val.bucket_id ?? val.bucketId ?? key, val);
@@ -220,7 +315,7 @@ function appendBucketToGroups(groups, groupName, bucket) {
     }
 }
 /**
- * 把 quota_groups（数组或字典）归纳为配额族：Gemini / Gemini 4 / Claude-GPT。
+ * 把 quota_groups（数组或字典）动态归纳为配额族，保留云端返回的每个分组，不丢弃任何新增或重命名组。
  */
 function extractQuotaFamiliesFromRaw(rawGroups) {
     const groups = normalizeQuotaGroups(rawGroups);
@@ -229,10 +324,13 @@ function extractQuotaFamiliesFromRaw(rawGroups) {
     }
     const families = [];
     for (const group of groups) {
-        const name = (group.display_name || '').toLowerCase();
+        const rawTitle = (group.display_name || '').trim();
+        const name = rawTitle.toLowerCase();
         let groupKey = null;
+        let groupRole = 'other';
         if (name.includes('gemini') || /\bg4\b|argon/.test(name)) {
             groupKey = /gemini[\s\-_.]*4|\bg4\b|argon/.test(name) ? 'gemini-4' : 'gemini';
+            groupRole = 'gemini';
         }
         else if (name.includes('claude') ||
             name.includes('gpt') ||
@@ -240,32 +338,50 @@ function extractQuotaFamiliesFromRaw(rawGroups) {
             name.includes('opus') ||
             name.includes('sonnet')) {
             groupKey = 'claude-gpt';
+            groupRole = 'claude';
+        }
+        else if (rawTitle) {
+            groupKey = rawTitle
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-|-$/g, '') || `group-${families.length + 1}`;
+            groupRole = 'other';
         }
         for (const bucket of group.buckets || []) {
             const bucketId = (bucket.bucket_id || '').toLowerCase();
             let key = groupKey;
+            let role = groupRole;
             if (!key) {
                 if (/gemini[\s\-_.]*4|\bg4\b|argon|\bm40[0-5]\b/.test(bucketId)) {
                     key = 'gemini-4';
+                    role = 'gemini';
                 }
                 else if (bucketId.includes('gemini')) {
                     key = 'gemini';
+                    role = 'gemini';
                 }
                 else if (/3p|claude|gpt|opus|sonnet/.test(bucketId)) {
                     key = 'claude-gpt';
+                    role = 'claude';
+                }
+                else {
+                    key = bucketId.replace(/-(?:5h|weekly|week|7d)$/i, '') || 'other';
+                    role = 'other';
                 }
             }
             else if (key === 'gemini' && /gemini[\s\-_.]*4|\bg4\b|argon|\bm40[0-5]\b/.test(bucketId)) {
                 key = 'gemini-4';
+                role = 'gemini';
             }
-            if (!key)
-                continue;
-            const displayName = key === 'gemini-4' ? 'Gemini 4' : key === 'gemini' ? 'Gemini' : 'Claude/GPT';
+            const displayName = rawTitle ||
+                (key === 'gemini-4' ? 'Gemini 4' : key === 'gemini' ? 'Gemini' : key === 'claude-gpt' ? 'Claude/GPT' : key);
             let fam = families.find((f) => f.key === key);
             if (!fam) {
                 fam = {
                     key,
+                    role,
                     displayName,
+                    description: group.description,
                     fiveHour: null,
                     weekly: null,
                 };
@@ -304,6 +420,9 @@ function hasLiveG4Models(models) {
     return models.some((m) => {
         const name = m.name || '';
         const disp = m.display_name || m.displayName || '';
+        if (/disabled/i.test(name)) {
+            return false;
+        }
         if (!disp && /sonar|tiered/i.test(name)) {
             return false;
         }
@@ -482,13 +601,18 @@ function inferModelWindow(model, refTimeMs) {
 function pickPrimaryGeminiModel(models) {
     if (!models.length)
         return null;
-    const nonImage = models.filter((m) => !isImageModelName(m.name) && !isExplicitGemini4ModelName(m.name));
-    return (nonImage.find((m) => /gemini[\s\-_.]*3[\s\-_.]*8[\s\-_.]*flash[\s\-_.]*high/i.test(m.name)) ||
-        nonImage.find((m) => /gemini[\s\-_.]*3[\s\-_.]*8/i.test(m.name)) ||
-        nonImage.find((m) => /gemini[\s\-_.]*3[\s\-_.]*1[\s\-_.]*pro/i.test(m.name)) ||
-        nonImage.find((m) => /gemini[\s\-_.]*2[\s\-_.]*5[\s\-_.]*pro/i.test(m.name)) ||
-        nonImage.find((m) => /gemini/i.test(m.name)) ||
-        null);
+    const candidates = models.filter((m) => /gemini/i.test(m.name || '') &&
+        !isImageModelName(m.name) &&
+        !/disabled|sonar|tiered/i.test(m.name || ''));
+    if (!candidates.length) {
+        return models.find((m) => /gemini/i.test(m.name || '')) || null;
+    }
+    return (candidates.find((m) => /gemini[\s\-_.]*4/i.test(m.name)) ||
+        candidates.find((m) => /gemini[\s\-_.]*3[\s\-_.]*8/i.test(m.name)) ||
+        candidates.find((m) => /gemini[\s\-_.]*3[\s\-_.]*1[\s\-_.]*pro/i.test(m.name)) ||
+        candidates.find((m) => /gemini[\s\-_.]*3/i.test(m.name)) ||
+        candidates.find((m) => /gemini[\s\-_.]*2[\s\-_.]*5[\s\-_.]*pro/i.test(m.name)) ||
+        candidates[0]);
 }
 function pickPrimaryClaudeModel(models) {
     if (!models.length)
@@ -658,36 +782,32 @@ function summarizeAccount(account, nowMs = Date.now()) {
             g4ResetTime = undefined;
         }
     }
-    else if (hasExplicitG4Model) {
-        const g4Model = models.find((m) => isExplicitGemini4ModelName(modelIdent(m)));
-        const rawPct = modelToPct(g4Model);
-        const win = inferModelWindow(g4Model, refTimeMs);
-        if (win === 'weekly') {
-            g4WeeklyPct = rawPct;
+    else if (hasGemini4) {
+        const g4Model = hasExplicitG4Model
+            ? models.find((m) => isExplicitGemini4ModelName(modelIdent(m)))
+            : undefined;
+        const bucketId = String(g4Model?.quota_bucket_id ?? g4Model?.quotaBucketId ?? '').toLowerCase();
+        if (g4Model && bucketId !== '' && !bucketId.startsWith('gemini')) {
+            const rawPct = modelToPct(g4Model);
+            const win = inferModelWindow(g4Model, refTimeMs);
+            if (win === 'weekly') {
+                g4WeeklyPct = rawPct;
+            }
+            else {
+                g4FiveHourPct = rawPct;
+            }
+            g4Pct = rawPct;
+            g4ResetTime = g4Model.reset_time || g4Model.resetTime || undefined;
         }
         else {
-            g4FiveHourPct = rawPct;
-        }
-        const rIso = g4Model.reset_time || g4Model.resetTime || undefined;
-        const bucketId = String(g4Model.quota_bucket_id ?? g4Model.quotaBucketId ?? '').toLowerCase();
-        const isArgonBucket = bucketId.includes('argon');
-        if (isArgonBucket) {
-            g4Pct = rawPct;
-            g4ResetTime = rIso;
-        }
-        else if (bucketId === '' || bucketId.startsWith('gemini')) {
-            // 若该模型挂在基础 Gemini 桶（如 gemini-5h / gemini-weekly）上，说明并未分配独立 Argon 限额池，
-            // 不应冒领或盗用 Gemini 3.8 的周配额当做“G4 独立周池”展示
-            g4Pct = null;
-            g4ResetTime = undefined;
+            // Google 已取消单独的 Argon 配额池：G4 (Argon/Carbon/Neon/Hydrogen) 与 3.8 共享 Gemini Models 5h/周配额池
             g4SharesGeminiPool = true;
-        }
-        else {
-            g4Pct = rawPct;
-            g4ResetTime = rIso;
+            g4FiveHourPct = gemini5hPct;
+            g4WeeklyPct = geminiWeeklyPct;
+            g4Pct = geminiEff.effectivePct;
+            g4ResetTime = geminiEff.effectiveResetTime;
         }
     }
-    // 注：Pro 账号的 Gemini 4 Argon 为独立周限额桶 (gemini-argon-wtu-weekly)，不与 Gemini 3.8 共享配额池。
     // 4. 生图模型配额 (gemini-3.1-flash-image 等)
     let imagePct = null;
     let imageResetTime;
@@ -740,6 +860,7 @@ function summarizeAccount(account, nowMs = Date.now()) {
         if (hasGemini38)
             capabilityTags.push('3.8');
     }
+    const availableModels = extractAvailableModelNames(models);
     return {
         ...account,
         isCurrent: Boolean(account.is_current),
@@ -757,6 +878,8 @@ function summarizeAccount(account, nowMs = Date.now()) {
         hasOpus: tierInfo.isFreeTier ? false : hasOpus,
         hasOpus55: tierInfo.isFreeTier ? false : hasOpus55,
         capabilityTags,
+        availableModels,
+        quotaFamilies: activeFamilies,
         gemini5hPct,
         geminiWeeklyPct,
         effectiveGeminiPct,
@@ -1047,8 +1170,8 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
         const localTime = acc.geminiResetTime
             ? ` ${formatShortLocalResetTime(acc.geminiResetTime, nowMs)}恢复`
             : '恢复';
-        const headName = '3.8';
-        const g4PrefixInfo = acc.hasGemini4 && acc.g4Pct !== null
+        const headName = acc.hasGemini4 && acc.g4SharesGeminiPool ? 'Gemini(含G4)' : '3.8';
+        const g4PrefixInfo = acc.hasGemini4 && !acc.g4SharesGeminiPool && acc.g4Pct !== null
             ? `G4: ${acc.g4Pct}%(周${acc.g4ResetTime ? ` ⏳${formatCountdownCompact(acc.g4ResetTime, nowMs)}` : ''}) · `
             : '';
         description = `${tierTag} · ${g4PrefixInfo}${headName}: 🔴 0% (${limitLabel} · ⏳${countdown}${localTime})`;
@@ -1061,20 +1184,19 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
         description = `[${acc.tierDisplay} 免费体验] ${gPart}${rPart}`;
     }
     else {
-        const g4Seg = acc.hasGemini4 && acc.g4Pct !== null
+        const g4Seg = acc.hasGemini4 && !acc.g4SharesGeminiPool && acc.g4Pct !== null
             ? `G4: ${acc.g4Pct}%(周${acc.g4ResetTime ? ` ⏳${formatCountdownCompact(acc.g4ResetTime, nowMs)}` : ''}) · `
-            : acc.hasGemini4
-                ? 'G4: 独立池 · '
-                : '';
-        let gPart = '3.8: 未同步';
+            : '';
+        const gPrefix = acc.hasGemini4 && acc.g4SharesGeminiPool ? 'Gemini(含G4)' : '3.8';
+        let gPart = `${gPrefix}: 未同步`;
         if (acc.gemini5hPct !== null && acc.geminiWeeklyPct !== null) {
-            gPart = `3.8: ${acc.gemini5hPct}%(5h)/${acc.geminiWeeklyPct}%(周)`;
+            gPart = `${gPrefix}: ${acc.gemini5hPct}%(5h)/${acc.geminiWeeklyPct}%(周)`;
         }
         else if (acc.gemini5hPct !== null) {
-            gPart = `3.8: ${acc.gemini5hPct}%(5h)`;
+            gPart = `${gPrefix}: ${acc.gemini5hPct}%(5h)`;
         }
         else if (acc.geminiWeeklyPct !== null) {
-            gPart = `3.8: ${acc.geminiWeeklyPct}%(周)`;
+            gPart = `${gPrefix}: ${acc.geminiWeeklyPct}%(周)`;
         }
         const formatCompactReset = (iso) => {
             const c = formatCountdownCompact(iso, nowMs);
@@ -1096,13 +1218,13 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
             : '';
         description = `${tierTag} · ${g4Seg}${gPart}${rPart}${clPart}`;
     }
-    // Detail: 完整明细（G4 独立周限额、Gemini 3.8 5h & 周 + 重置倒计时、Claude 5h & 周 + 重置倒计时、生图、更新时间）
+    // Detail: 完整明细（G4 池状态、Gemini 5h & 周 + 重置倒计时、Claude 5h & 周 + 重置倒计时、生图、更新时间）
     const detailSegments = [];
     if (acc.isForbidden) {
         detailSegments.push('该账号已被 Google 限制访问 Antigravity 配额');
     }
     else {
-        if (acc.hasGemini4) {
+        if (acc.hasGemini4 && !acc.g4SharesGeminiPool) {
             if (acc.g4Pct !== null) {
                 const rg4 = acc.g4ResetTime
                     ? ` (⏳${formatCountdownHuman(acc.g4ResetTime, nowMs)} / ${formatShortLocalResetTime(acc.g4ResetTime, nowMs)})`
@@ -1110,10 +1232,10 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
                 detailSegments.push(`🔥G4 Argon(独立周池): ${acc.g4Pct}%${rg4}`);
             }
             else {
-                detailSegments.push('🔥G4 Argon: 支持 (独立周限额池，切换激活后自动读取精确余量)');
+                detailSegments.push('🔥G4: 支持 (待同步最新余量)');
             }
         }
-        const gTitle = 'Gemini 3.8';
+        const gTitle = acc.hasGemini4 && acc.g4SharesGeminiPool ? 'Gemini(含G4/3.8)' : 'Gemini 3.8';
         const gBits = [];
         if (acc.gemini5hPct !== null) {
             const r5 = acc.gemini5hResetTime
@@ -1147,6 +1269,11 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
         }
         if (acc.imagePct !== null) {
             detailSegments.push(`生图: ${acc.imagePct}%`);
+        }
+        if (acc.availableModels.length > 0) {
+            const preview = acc.availableModels.slice(0, 5).join(' · ');
+            const more = acc.availableModels.length > 5 ? ` 等${acc.availableModels.length}个` : '';
+            detailSegments.push(`可用模型: ${preview}${more}`);
         }
     }
     if (acc.quotaUpdatedAt) {

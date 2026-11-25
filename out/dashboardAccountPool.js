@@ -53,12 +53,19 @@ function renderG4Cell(acc, nowMs) {
         return '<span class="ag-cell-dash">—</span>';
     }
     if (acc.g4Pct !== null) {
-        const resetText = acc.g4ResetTime
-            ? `⏳ ${escapeHtml((0, accountQuota_1.formatResetStatusText)(acc.g4ResetTime, nowMs))} (${escapeHtml((0, accountQuota_1.formatShortLocalResetTime)(acc.g4ResetTime, nowMs))})`
-            : '独立 Argon 周限额池';
+        const isShared = acc.g4SharesGeminiPool;
+        const resetText = isShared
+            ? acc.g4ResetTime
+                ? `与 3.8 共享 Gemini 池 · ⏳${escapeHtml((0, accountQuota_1.formatCountdownCompact)(acc.g4ResetTime, nowMs))}`
+                : '与 3.8 共享 Gemini Models 池'
+            : acc.g4ResetTime
+                ? `⏳ ${escapeHtml((0, accountQuota_1.formatResetStatusText)(acc.g4ResetTime, nowMs))} (${escapeHtml((0, accountQuota_1.formatShortLocalResetTime)(acc.g4ResetTime, nowMs))})`
+                : '独立 Argon 周限额池';
         const statusBadge = acc.g4Pct <= 0
             ? '<span class="ag-limit-badge">🔴 G4已耗尽</span>'
-            : '<span class="ag-pill ag-pill-g4">🔥 G4 独立周池</span>';
+            : isShared
+                ? '<span class="ag-pill ag-pill-g4">🔥 G4 共享池</span>'
+                : '<span class="ag-pill ag-pill-g4">🔥 G4 独立周池</span>';
         return `
 
       <div class="ag-quota-cell">
@@ -89,11 +96,11 @@ function renderG4Cell(acc, nowMs) {
 
       <div class="ag-quota-top">
 
-        <span class="ag-pill ag-pill-g4">🔥 支持 G4 Argon</span>
+        <span class="ag-pill ag-pill-g4">🔥 支持 G4</span>
 
       </div>
 
-      <div class="ag-reset-line">独立周池 · 切入 IDE 后直读余量</div>
+      <div class="ag-reset-line">${acc.g4SharesGeminiPool ? '共享 Gemini 池 · 点击右侧 ↻ 刷新' : '待同步最新余量 (点击右侧 ↻)'}</div>
 
     </div>
 
@@ -125,6 +132,14 @@ function renderGemini38Cell(acc, nowMs) {
     if (acc.geminiWeeklyResetTime) {
         resetParts.push(`周: ${escapeHtml((0, accountQuota_1.formatCountdownHuman)(acc.geminiWeeklyResetTime, nowMs))} (${escapeHtml((0, accountQuota_1.formatShortLocalResetTime)(acc.geminiWeeklyResetTime, nowMs))})`);
     }
+    const extraOtherRows = (acc.quotaFamilies || [])
+        .filter((f) => f.role === 'other')
+        .map((f) => {
+        const fEff = f.fiveHour !== null && f.weekly !== null ? Math.min(f.fiveHour, f.weekly) : f.fiveHour ?? f.weekly;
+        const pctStr = fEff !== null ? `${Math.round(fEff * 100)}%` : '--';
+        return `<div class="ag-reset-line" style="margin-top:4px;color:#cbd5e1;">• ${escapeHtml(f.displayName)}: <strong>${pctStr}</strong></div>`;
+    })
+        .join('');
     return `
 
     <div class="ag-quota-cell">
@@ -147,6 +162,8 @@ function renderGemini38Cell(acc, nowMs) {
 
       <div class="ag-reset-line">⏳ ${resetParts.length > 0 ? resetParts.join(' ｜ ') : '重置时间待刷新'}</div>
 
+      ${extraOtherRows}
+
     </div>
 
   `;
@@ -161,13 +178,19 @@ function renderClaudeCell(acc, nowMs) {
     const eff = acc.effectiveClaudePct;
     const p5 = acc.claude5hPct !== null ? `${acc.claude5hPct}%` : '--';
     const pw = acc.claudeWeeklyPct !== null ? `${acc.claudeWeeklyPct}%` : '--';
+    const dynamicClaudeModel = (acc.availableModels || []).find((m) => /claude/i.test(m));
+    const claudeBadgeLabel = dynamicClaudeModel
+        ? dynamicClaudeModel.replace(/^Claude\s+/i, '')
+        : acc.hasOpus55
+            ? 'Opus 5.5'
+            : acc.hasOpus
+                ? 'Opus 4.6'
+                : 'Claude';
     const modelBadge = acc.isFreeTier
         ? '<span class="ag-pill ag-pill-free">Starter 体验</span>'
-        : acc.hasOpus55
-            ? '<span class="ag-pill ag-pill-opus55">Opus 5.5</span>'
-            : acc.hasOpus
-                ? '<span class="ag-pill ag-pill-opus46">Opus 4.6</span>'
-                : '<span class="ag-pill ag-pill-opus46">Claude</span>';
+        : `<span class="ag-pill ${acc.hasOpus55 || /opus\s*[5-9]/i.test(claudeBadgeLabel)
+            ? 'ag-pill-opus55'
+            : 'ag-pill-opus46'}">${escapeHtml(claudeBadgeLabel)}</span>`;
     const resetIso = acc.claudeWeeklyResetTime || acc.claudeResetTime || acc.claude5hResetTime;
     const resetText = resetIso
         ? `⏳ ${acc.claude5hResetTime
@@ -845,12 +868,15 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
     const proUsable = proList.filter(isUsable).length;
     const freeUsable = freeList.filter(isUsable).length;
     const coolingCount = summaries.filter((a) => a.isRateLimited && !a.isDisabled && !a.isForbidden).length;
+    // 仅当存在真实独立 G4 配额池时才额外渲染该列；合并至统一 Gemini 池后直接省略此列避免重复
+    const hasIndependentG4Col = summaries.some((a) => a.hasGemini4 && !a.g4SharesGeminiPool);
+    const tableColSpan = hasIndependentG4Col ? 5 : 4;
     let hasRenderedProSection = false;
     let hasRenderedFreeSection = false;
     let hasRenderedDisabledSection = false;
     const rowsList = [];
     if (summaries.length === 0) {
-        rowsList.push('<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:24px;">未检测到本地账号，请点击右上角「➕ 导入账号」</td></tr>');
+        rowsList.push(`<tr><td colspan="${tableColSpan}" style="text-align:center;color:var(--text-muted);padding:24px;">未检测到本地账号，请点击右上角「➕ 导入账号」</td></tr>`);
     }
     else {
         for (const acc of summaries) {
@@ -858,10 +884,10 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
                 hasRenderedProSection = true;
                 rowsList.push(`
           <tr class="ag-pool-row ag-section-row" data-filters="all g4 pro">
-            <td colspan="5">
+            <td colspan="${tableColSpan}">
               <div style="display:flex;align-items:center;justify-content:space-between;">
-                <span style="color:#38bdf8;">💎 付费 Pro / G4 账号池 (共 ${g4Total + proTotal} 个 · 可用 ${stats.usablePro} 个)</span>
-                <span style="font-size:11px;font-weight:normal;color:var(--text-muted);">支持 Gemini 3.8 / 4.0 / Opus 5.5 / 4.6</span>
+                <span style="color:#38bdf8;">💎 付费 Pro / 高阶账号池 (共 ${g4Total + proTotal} 个 · 可用 ${stats.usablePro} 个)</span>
+                <span style="font-size:11px;font-weight:normal;color:var(--text-muted);">实时动态识别云端开放模型与配额池</span>
               </div>
             </td>
           </tr>
@@ -871,7 +897,7 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
                 hasRenderedFreeSection = true;
                 rowsList.push(`
           <tr class="ag-pool-row ag-section-row" data-filters="all free">
-            <td colspan="5">
+            <td colspan="${tableColSpan}">
               <div style="display:flex;align-items:center;justify-content:space-between;">
                 <span style="color:#94a3b8;">🆓 免费体验账号池 (Starter · 共 ${freeTotal} 个 · 可用 ${freeUsable} 个)</span>
                 <span style="font-size:11px;font-weight:normal;color:var(--text-muted);">基础体验配额 · 无独立 G4 / Opus 5.5 配额池</span>
@@ -884,7 +910,7 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
                 hasRenderedDisabledSection = true;
                 rowsList.push(`
           <tr class="ag-pool-row ag-section-row" data-filters="all">
-            <td colspan="5">
+            <td colspan="${tableColSpan}">
               <div style="display:flex;align-items:center;justify-content:space-between;">
                 <span style="color:#ef4444;">🚫 受限 / 已禁用账号</span>
               </div>
@@ -932,13 +958,23 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
                     : acc.hasClaude
                         ? 'Claude'
                         : '';
+            const modelPreviewList = (acc.availableModels || []).slice(0, 4);
+            const extraModelsCount = Math.max(0, (acc.availableModels || []).length - modelPreviewList.length);
+            const fullModelsTitle = escapeHtml((acc.availableModels || []).join(' · '));
+            const dynamicCapHtml = modelPreviewList.length > 0
+                ? `<span title="${fullModelsTitle}" style="color:#94a3b8;">${escapeHtml(modelPreviewList.join(' · '))}${extraModelsCount > 0 ? ` <span style="color:var(--cyan-accent);">+${extraModelsCount}</span>` : ''}</span>`
+                : '';
             const capHtml = acc.isFreeTier
-                ? `<span class="ag-stat-chip-free" style="padding:1px 7px;border-radius:999px;font-size:10.5px;">${acc.tierDisplay.includes('仅生图') ? '🆓 Starter 生图体验' : '🆓 Starter 基础体验'}</span>`
-                : acc.hasGemini4
-                    ? `<span class="ag-pill ag-pill-g4">${claudeCap ? `G4 Argon + ${claudeCap}` : 'G4 Argon'}</span>`
-                    : acc.hasGemini38 || claudeCap
-                        ? `<span style="color:#94a3b8;">${escapeHtml([acc.hasGemini38 ? 'Gemini 3.8' : '', claudeCap].filter(Boolean).join(' + '))}</span>`
-                        : '';
+                ? `<span class="ag-stat-chip-free" style="padding:1px 7px;border-radius:999px;font-size:10.5px;">${acc.tierDisplay.includes('仅生图') ? '🆓 Starter 生图体验' : '🆓 Starter 基础体验'}</span>${dynamicCapHtml ? ` <span style="font-size:10.5px;">${dynamicCapHtml}</span>` : ''}`
+                : dynamicCapHtml
+                    ? acc.hasGemini4
+                        ? `<span class="ag-pill ag-pill-g4" title="${fullModelsTitle}">${escapeHtml(modelPreviewList.slice(0, 3).join(' · '))}${(acc.availableModels || []).length > 3 ? ` +${(acc.availableModels || []).length - 3}` : ''}</span>`
+                        : dynamicCapHtml
+                    : acc.hasGemini4
+                        ? `<span class="ag-pill ag-pill-g4">${claudeCap ? `G4 + ${claudeCap}` : 'G4 全系'}</span>`
+                        : acc.hasGemini38 || claudeCap
+                            ? `<span style="color:#94a3b8;">${escapeHtml([acc.hasGemini38 ? 'Gemini 3.8' : '', claudeCap].filter(Boolean).join(' + '))}</span>`
+                            : '';
             const updatedStr = acc.quotaUpdatedAt
                 ? `同步于 ${escapeHtml((0, accountQuota_1.formatShortLocalResetTime)(new Date(acc.quotaUpdatedAt * 1000).toISOString(), nowMs))}`
                 : '';
@@ -963,7 +999,7 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
               ${updatedStr ? `<span>· ${updatedStr}</span>` : ''}
             </div>
           </td>
-          <td>${renderG4Cell(acc, nowMs)}</td>
+          ${hasIndependentG4Col ? `<td>${renderG4Cell(acc, nowMs)}</td>` : ''}
           <td>${renderGemini38Cell(acc, nowMs)}</td>
           <td>${renderClaudeCell(acc, nowMs)}</td>
           <td>${actionHtml}</td>
@@ -1028,7 +1064,7 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
 
         <div style="font-size:11.5px;color:var(--text-muted);">
 
-          Gemini 4 Argon 为独立周限额池（不与 Gemini 3.8 共享）；非当前账号的 Argon 余量需切入一次后才能读取
+          可用模型与配额池均由云端/本地实时数据动态解析，新模型与新配额组上线后自动识别
 
         </div>
 
@@ -1042,13 +1078,13 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
 
             <tr>
 
-              <th>账号 / 真实档位</th>
+              <th>账号 / 真实档位与可用模型</th>
 
-              <th>Gemini 4 Argon (独立周池)</th>
+              ${hasIndependentG4Col ? '<th>Gemini 4 (独立周池)</th>' : ''}
 
-              <th>Gemini 3.8 &amp; 生图 (剩余 / 刷新时间)</th>
+              <th>Gemini 配额池 (5h / 周)</th>
 
-              <th>Claude 模型 (剩余 / 刷新时间)</th>
+              <th>Claude / 3P 池 (5h / 周)</th>
 
               <th>操作</th>
 

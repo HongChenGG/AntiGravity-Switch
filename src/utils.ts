@@ -4,9 +4,11 @@ import * as os from 'os';
 import * as vscode from 'vscode';
 import { QuotaFamily, QuotaGroup, TokenStatsModel } from './types';
 import {
+  extractGemini4UsageFromModels,
   extractQuotaFamiliesFromRaw,
   formatCountdownHuman,
-  isExplicitGemini4ModelName,
+  Gemini4Usage,
+  isGemini4UsageModelName,
 } from './accountQuota';
 
 export function formatTokens(num: number | undefined | null): string {
@@ -178,27 +180,18 @@ export function pickGemini4Family(families: QuotaFamily[]): QuotaFamily | null {
   return hasBase ? g4 : g4;
 }
 
-/** Gemini 4 模型名识别（"Gemini 4 Argon (High)" / "gemini-4-argon-trial" / Argon 代号） */
+/** Gemini 4 模型名识别（用于用量统计：涵盖 Argon / Carbon / Neon / Hydrogen / m400..m405，排除 sonar/tiered/disabled） */
 export function isGemini4ModelName(name: string | undefined | null): boolean {
-  return isExplicitGemini4ModelName(name);
+  return isGemini4UsageModelName(name);
 }
 
-export interface Gemini4Usage {
-  totalTokens: number;
-  requestCount: number;
-  models: string[];
-}
+export type { Gemini4Usage };
 
-/** 从模型用量明细中汇总 Gemini 4 的消耗（当前 Google 未提供 G4 独立配额时的可见指标） */
+/** 从模型用量明细中汇总 Gemini 4 的消耗 */
 export function extractGemini4Usage(
   models: TokenStatsModel[] | null | undefined
 ): Gemini4Usage {
-  const list = (models || []).filter((m) => isGemini4ModelName(m.model));
-  return {
-    totalTokens: list.reduce((s, m) => s + (m.total_tokens || 0), 0),
-    requestCount: list.reduce((s, m) => s + (m.request_count || 0), 0),
-    models: list.map((m) => m.model),
-  };
+  return extractGemini4UsageFromModels(models);
 }
 
 export function escapeHtml(value: unknown): string {

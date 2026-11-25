@@ -358,15 +358,20 @@ class DashboardPanel {
         // ---- 配额族（Gemini / Gemini 4 / Claude-GPT）----
         const families = (0, utils_1.extractQuotaFamilies)(status.account?.quota?.quota_groups);
         const gemini4 = families.find((f) => f.key === 'gemini-4') || null;
-        // Gemini 4 用量（当前 Google 未提供 G4 独立配额时的可见指标）
+        const currentSummary = accountSummaries.find((a) => a.isCurrent) ||
+            (status.account ? accountSummaries.find((a) => a.id === status.account?.id) : undefined) ||
+            null;
+        // Gemini 4 用量（含 Hydrogen / Neon / Carbon / Argon 等全系 G4 模型）
         const g4ModelsDetail = modelDetails.filter((m) => (0, utils_1.isGemini4ModelName)(m.model));
         const g4UsageTokens = g4ModelsDetail.reduce((s, m) => s + m.total_tokens, 0);
-        const g4UsageReq = g4ModelsDetail.reduce((s, m) => s + m.request_count, 0);
         const g4UsageCost = g4ModelsDetail.reduce((s, m) => s + m.cost, 0);
         const g4UsageShare = g4UsageTokens > 0 && block.total_tokens > 0
             ? ((g4UsageTokens / block.total_tokens) * 100).toFixed(1)
             : null;
-        const showG4Card = !!gemini4 || g4UsageTokens > 0;
+        const showG4Card = Boolean(gemini4 ||
+            currentSummary?.hasGemini4 ||
+            (currentSummary?.availableModels && currentSummary.availableModels.length > 0) ||
+            g4UsageTokens > 0);
         const pct = (f) => f === null || f === undefined ? '--' : (0, utils_1.formatPercent)(f);
         const remainPct = (f) => f === null || f === undefined ? 0 : Math.max(0, Math.min(100, Math.round(f * 100)));
         const quotaRowsHtml = families.length
@@ -438,12 +443,25 @@ class DashboardPanel {
         `;
             }
             else {
+                const liveModels = currentSummary?.availableModels || [];
+                const modelTagsHtml = liveModels.length
+                    ? liveModels
+                        .slice(0, 6)
+                        .map((m) => `<span style="display:inline-block;padding:2px 6px;margin:2px 3px 0 0;border-radius:4px;font-size:10px;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.3);color:#bae6fd;">${(0, utils_1.escapeHtml)(m)}</span>`)
+                        .join('') +
+                        (liveModels.length > 6
+                            ? `<span style="font-size:10px;color:var(--text-muted);margin-left:2px;">+${liveModels.length - 6}</span>`
+                            : '')
+                    : '';
                 g4CardHtml = `
           <div class="kpi-card" style="border-color: rgba(139, 92, 246, 0.45);">
-            <div class="kpi-title">🔥 Gemini 4 用量</div>
-            <div class="kpi-value">${(0, utils_1.formatTokens)(g4UsageTokens)}</div>
-            <div class="kpi-sub">${rangeLabel} · 占总用量 ${g4UsageShare !== null ? `${g4UsageShare}%` : '--'} · ${g4UsageReq.toLocaleString()} 次请求 · $${g4UsageCost.toFixed(2)}</div>
-            <div class="kpi-sub" style="margin-top:4px;">Pro 灰度账号拥有独立 Gemini 4 Argon 周限额池（点右上角刷新数据即可同步余量）</div>
+            <div class="kpi-title">🧩 当前账号开放模型 (${liveModels.length || g4ModelsDetail.length})</div>
+            ${modelTagsHtml
+                    ? `<div style="margin:4px 0 6px;line-height:1.5;">${modelTagsHtml}</div>`
+                    : `<div class="kpi-value">${(0, utils_1.formatTokens)(g4UsageTokens)}</div>`}
+            <div class="kpi-sub">${g4UsageTokens > 0
+                    ? `${rangeLabel} G4 用量 ${(0, utils_1.formatTokens)(g4UsageTokens)}${g4UsageShare !== null ? ` (${g4UsageShare}%)` : ''} · $${g4UsageCost.toFixed(2)}`
+                    : '由云端 models 实时动态获取，随官方更新自动同步'}</div>
           </div>
         `;
             }

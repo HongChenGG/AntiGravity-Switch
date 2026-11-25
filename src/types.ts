@@ -7,6 +7,7 @@ export interface QuotaBucket {
 
 export interface QuotaGroup {
   display_name: string;
+  description?: string;
   buckets: QuotaBucket[];
 }
 
@@ -63,6 +64,10 @@ export interface AccountSummary extends AccountInfo {
   hasOpus: boolean;
   hasOpus55: boolean;
   capabilityTags: string[];
+  /** 从云端/本地 models 列表动态提取并去重后的当前可用模型名称（自动排除 disabled 与内部管道） */
+  availableModels: string[];
+  /** 从 quota_groups 动态归纳出的全部配额族（不丢弃任何未知或新增配额组） */
+  quotaFamilies: QuotaFamily[];
 
   gemini5hPct: number | null;
   geminiWeeklyPct: number | null;
@@ -173,12 +178,13 @@ export interface AntigravityStatus {
 }
 
 /**
- * 从 quota_groups 中归纳出的"配额族"：Gemini(基础)、Gemini 4、Claude/GPT。
- * Antigravity 后续为 Gemini 4 拆分独立配额组时，状态栏/仪表盘均按族展示。
+ * 从 quota_groups 中动态归纳出的"配额族"（不写死固定枚举，云端返回什么组就动态保留什么组）。
  */
 export interface QuotaFamily {
-  key: 'gemini' | 'gemini-4' | 'claude-gpt';
+  key: string;
+  role: 'gemini' | 'claude' | 'other';
   displayName: string;
+  description?: string;
   fiveHour: number | null;
   weekly: number | null;
   fiveHourReset?: string;

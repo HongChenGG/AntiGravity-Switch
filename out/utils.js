@@ -197,18 +197,13 @@ function pickGemini4Family(families) {
     const g4 = families.find((f) => f.key === 'gemini-4') || null;
     return hasBase ? g4 : g4;
 }
-/** Gemini 4 模型名识别（"Gemini 4 Argon (High)" / "gemini-4-argon-trial" / Argon 代号） */
+/** Gemini 4 模型名识别（用于用量统计：涵盖 Argon / Carbon / Neon / Hydrogen / m400..m405，排除 sonar/tiered/disabled） */
 function isGemini4ModelName(name) {
-    return (0, accountQuota_1.isExplicitGemini4ModelName)(name);
+    return (0, accountQuota_1.isGemini4UsageModelName)(name);
 }
-/** 从模型用量明细中汇总 Gemini 4 的消耗（当前 Google 未提供 G4 独立配额时的可见指标） */
+/** 从模型用量明细中汇总 Gemini 4 的消耗 */
 function extractGemini4Usage(models) {
-    const list = (models || []).filter((m) => isGemini4ModelName(m.model));
-    return {
-        totalTokens: list.reduce((s, m) => s + (m.total_tokens || 0), 0),
-        requestCount: list.reduce((s, m) => s + (m.request_count || 0), 0),
-        models: list.map((m) => m.model),
-    };
+    return (0, accountQuota_1.extractGemini4UsageFromModels)(models);
 }
 function escapeHtml(value) {
     return String(value ?? '')
