@@ -36,12 +36,12 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.AntigravityService = void 0;
 const vscode = __importStar(require("vscode"));
 const fs = __importStar(require("fs"));
-const http = __importStar(require("http"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
 const child_process_1 = require("child_process");
 const util_1 = require("util");
 const accountQuota_1 = require("./accountQuota");
+const hubClient_1 = require("./hubClient");
 const oauth_1 = require("./oauth");
 const utils_1 = require("./utils");
 const execFileAsync = (0, util_1.promisify)(child_process_1.execFile);
@@ -66,6 +66,7 @@ class AntigravityService {
     memoryQuotaFallback = new Map();
     batchRefreshInFlight = null;
     hubEndpointsCache = null;
+    cachedHubLsVersion = undefined;
     lastHubSyncTs = 0;
     constructor() {
         this.updateConfig();
@@ -389,12 +390,24 @@ class AntigravityService {
             if (!result) {
                 result = mem;
             }
-            else if ((!result.models || result.models.length === 0) && mem.models?.length) {
-                result = {
-                    ...result,
-                    models: mem.models,
-                    last_updated: mem.last_updated || result.last_updated,
-                };
+            else {
+                const memUpdated = mem.last_updated || 0;
+                const diskUpdated = result.last_updated || 0;
+                const shouldUseMemModels = Array.isArray(mem.models) &&
+                    mem.models.length > 0 &&
+                    (!result.models || result.models.length === 0 || memUpdated >= diskUpdated);
+                const diskGroupsArr = Array.isArray(result.quota_groups) ? result.quota_groups : [];
+                const memGroupsArr = Array.isArray(mem.quota_groups) ? mem.quota_groups : [];
+                const shouldUseMemGroups = memGroupsArr.length > 0 &&
+                    (diskGroupsArr.length === 0 || memUpdated >= diskUpdated);
+                if (shouldUseMemModels || shouldUseMemGroups) {
+                    result = {
+                        ...result,
+                        ...(shouldUseMemGroups ? { quota_groups: mem.quota_groups } : {}),
+                        ...(shouldUseMemModels ? { models: mem.models } : {}),
+                        last_updated: Math.max(memUpdated, diskUpdated) || result.last_updated,
+                    };
+                }
             }
         }
         // Google 已取消单独的 Argon 配额池；清理历史上残留的 Argon 缓存组，不再从 g4_argon_quotas.json 注入假独立池
@@ -447,8 +460,9 @@ class AntigravityService {
             }
         }
         const isCurrentAcc = accountId === this.getCurrentAccountId();
+        let hubSynced = false;
         if (isCurrentAcc && !options?.skipHubSync) {
-            await this.syncActiveAccountFromAgyHub(accountId, true).catch(() => { });
+            hubSynced = await this.syncActiveAccountFromAgyHub(accountId, true).catch(() => false);
         }
         if (fs.existsSync(detailPath)) {
             try {
@@ -472,43 +486,59 @@ class AntigravityService {
                     detailModified = true;
                 }
                 if (detailModified) {
-                    fs.writeFileSync(detailPath, JSON.stringify(postDetail, null, 2), 'utf-8');
+                    this.writeAccountDetailSafe(detailPath, postDetail);
                 }
             }
             catch { }
         }
-        // 检查刷新后是否仍缺少 models（如部分 GCP Standard 账号），仅在内存中回退查询 fetchAvailableModels
+        // 补充查询 Cloud Code（使用现代 Hub User-Agent 获取完整 Gemini 周限额与 Gemini 4 等实时模型），
+        // 解决旧版 agy-switch CLI 遗漏 Gemini 周限额或回退陈旧模型列表的问题。
         if (fs.existsSync(detailPath)) {
             try {
                 const detail = JSON.parse(fs.readFileSync(detailPath, 'utf-8'));
                 email = detail?.email || email;
                 const q = detail?.quota || null;
-                const modelsEmpty = !q?.models || q.models.length === 0;
-                if (!q?.is_forbidden && modelsEmpty && detail?.token) {
-                    const nowSec = Math.floor(Date.now() / 1000);
-                    let accessToken = detail.token.access_token || '';
-                    const expiry = detail.token.expiry_timestamp || 0;
-                    if ((!accessToken || expiry <= nowSec + 60) && detail.token.refresh_token) {
-                        try {
-                            const refreshed = await (0, oauth_1.exchangeRefreshToken)(detail.token.refresh_token);
-                            accessToken = refreshed.accessToken;
-                        }
-                        catch { }
-                    }
+                const diskGroups = Array.isArray(q?.quota_groups) ? q.quota_groups : [];
+                const hasHubCompleteData = hubSynced &&
+                    diskGroups.length > 0 &&
+                    Array.isArray(q?.models) &&
+                    q.models.length > 0;
+                if (!q?.is_forbidden && !hasHubCompleteData && detail?.token) {
+                    const accessToken = await this.resolveAccountAccessToken(detail.token);
                     if (accessToken) {
-                        const models = await (0, oauth_1.fetchAvailableModelsOnline)(accessToken, detail.token.project_id);
-                        if (models.length > 0) {
-                            this.memoryQuotaFallback.set(accountId, {
+                        const lsVersion = this.getLatestHubLsVersion();
+                        const needOnlineGroups = !hubSynced || diskGroups.length === 0;
+                        const [onlineGroups, onlineModels] = await Promise.all([
+                            needOnlineGroups
+                                ? (0, oauth_1.retrieveUserQuotaSummaryOnline)(accessToken, detail.token.project_id, lsVersion)
+                                : Promise.resolve([]),
+                            (0, oauth_1.fetchAvailableModelsOnline)(accessToken, detail.token.project_id, lsVersion),
+                        ]);
+                        if (onlineGroups.length > 0 || onlineModels.length > 0) {
+                            const updatedQuota = {
                                 ...(q || {}),
-                                models,
                                 last_updated: Math.floor(Date.now() / 1000),
-                            });
+                            };
+                            if (onlineGroups.length > 0) {
+                                updatedQuota.quota_groups = onlineGroups.filter((g) => !this.isLegacyArgonGroup(g));
+                            }
+                            if (onlineModels.length > 0) {
+                                updatedQuota.models = onlineModels;
+                            }
+                            detail.quota = updatedQuota;
+                            if (this.writeAccountDetailSafe(detailPath, detail)) {
+                                this.memoryQuotaFallback.delete(accountId);
+                            }
+                            else {
+                                this.memoryQuotaFallback.set(accountId, updatedQuota);
+                            }
                             cliSucceeded = true;
                         }
                     }
                 }
-                else if (q?.models && q.models.length > 0) {
+                else if (hasHubCompleteData) {
                     this.memoryQuotaFallback.delete(accountId);
+                    cliSucceeded = true;
                 }
             }
             catch { }
@@ -558,8 +588,52 @@ class AntigravityService {
         });
         return this.batchRefreshInFlight;
     }
+    writeAccountDetailSafe(detailPath, detail) {
+        this.isSuppressingDirWatchNotify = true;
+        try {
+            fs.writeFileSync(detailPath, JSON.stringify(detail, null, 2), 'utf-8');
+            return true;
+        }
+        catch {
+            return false;
+        }
+        finally {
+            this.isSuppressingDirWatchNotify = false;
+        }
+    }
+    getLatestHubLsVersion() {
+        if (this.cachedHubLsVersion)
+            return this.cachedHubLsVersion;
+        const live = (0, hubClient_1.scanLiveHubDaemonFiles)();
+        const ver = live.find((ep) => ep.lsVersion)?.lsVersion;
+        if (ver)
+            this.cachedHubLsVersion = ver;
+        return ver;
+    }
+    async resolveAccountAccessToken(tokenObj) {
+        if (!tokenObj || typeof tokenObj !== 'object')
+            return '';
+        const nowSec = Math.floor(Date.now() / 1000);
+        const existingToken = typeof tokenObj.access_token === 'string' ? tokenObj.access_token : '';
+        const expiry = typeof tokenObj.expiry_timestamp === 'number' ? tokenObj.expiry_timestamp : 0;
+        if (existingToken && expiry > nowSec + 60) {
+            return existingToken;
+        }
+        if (typeof tokenObj.refresh_token === 'string' && tokenObj.refresh_token) {
+            try {
+                const refreshed = await (0, oauth_1.exchangeRefreshToken)(tokenObj.refresh_token);
+                if (refreshed.accessToken) {
+                    return refreshed.accessToken;
+                }
+            }
+            catch {
+                // antigravity_enterprise 等客户端秘钥不同的账号在 exchangeRefreshToken 可能报错，回退使用既有 token
+            }
+        }
+        return existingToken;
+    }
     /**
-     * 从本地运行中的 agy.exe --hub RPC 读取最新配额组并回写至当前激活账号详情文件。
+     * 从本地运行中的 agy.exe --hub RPC 读取最新配额组与实时模型并回写至当前激活账号详情文件。
      */
     async syncActiveAccountFromAgyHub(targetAccountId, force = false) {
         const now = Date.now();
@@ -577,11 +651,9 @@ class AntigravityService {
         }
         this.lastHubSyncTs = now;
         try {
-            const endpoints = await this.discoverAgyHubEndpoints();
-            if (endpoints.length === 0) {
-                return false;
-            }
+            let endpoints = await this.discoverAgyHubEndpoints(false);
             const detail = JSON.parse(fs.readFileSync(detailPath, 'utf-8'));
+            const detailEmail = String(detail?.email || '').trim().toLowerCase();
             const existingGroups = Array.isArray(detail?.quota?.quota_groups)
                 ? detail.quota.quota_groups
                 : [];
@@ -589,61 +661,72 @@ class AntigravityService {
                 .flatMap((g) => (Array.isArray(g?.buckets) ? g.buckets : []))
                 .find((b) => String(b?.bucket_id ?? b?.bucketId ?? '') === 'gemini-weekly')
                 ?.reset_time;
-            for (const ep of endpoints) {
-                const groups = await this.queryAgyHubQuotaGroups(ep.port, ep.csrf);
-                if (!groups || groups.length === 0)
-                    continue;
-                const hubGeminiWeeklyReset = groups
-                    .flatMap((g) => (Array.isArray(g?.buckets) ? g.buckets : []))
-                    .find((b) => String(b?.bucketId ?? b?.bucket_id ?? '') === 'gemini-weekly')
-                    ?.resetTime;
-                if (expectedGeminiWeeklyReset &&
-                    hubGeminiWeeklyReset &&
-                    expectedGeminiWeeklyReset !== hubGeminiWeeklyReset) {
-                    continue;
+            const tryEndpoints = async (list) => {
+                for (const ep of list) {
+                    const [summaryRes, userStatusRes] = await Promise.all([
+                        (0, hubClient_1.queryAgyHubRpc)(ep, 'RetrieveUserQuotaSummary', {}),
+                        (0, hubClient_1.queryAgyHubRpc)(ep, 'GetUserStatus', {}),
+                    ]);
+                    const normalizedGroups = (0, accountQuota_1.normalizeCloudCodeQuotaSummary)(summaryRes);
+                    if (normalizedGroups.length === 0)
+                        continue;
+                    const hubEmail = (0, accountQuota_1.extractUserEmailFromStatusResponse)(userStatusRes)?.toLowerCase();
+                    if (hubEmail && detailEmail && hubEmail !== detailEmail) {
+                        continue;
+                    }
+                    if (!hubEmail && list.length > 1 && expectedGeminiWeeklyReset) {
+                        const hubGeminiWeeklyReset = normalizedGroups
+                            .flatMap((g) => g.buckets)
+                            .find((b) => b.bucket_id === 'gemini-weekly')
+                            ?.reset_time;
+                        if (hubGeminiWeeklyReset && hubGeminiWeeklyReset !== expectedGeminiWeeklyReset) {
+                            continue;
+                        }
+                    }
+                    let hubModels = (0, accountQuota_1.extractModelsFromCascadeConfigs)(userStatusRes);
+                    if (hubModels.length === 0) {
+                        const cascadeRes = await (0, hubClient_1.queryAgyHubRpc)(ep, 'GetCascadeModelConfigData', {});
+                        hubModels = (0, accountQuota_1.extractModelsFromCascadeConfigs)(cascadeRes);
+                    }
+                    const hubTier = (0, accountQuota_1.extractSubscriptionTierFromStatusResponse)(userStatusRes);
+                    this.deleteG4ArgonPersistentEntry(currentId);
+                    if (!detail.quota || typeof detail.quota !== 'object') {
+                        detail.quota = {};
+                    }
+                    detail.quota.quota_groups = normalizedGroups.filter((g) => !this.isLegacyArgonGroup(g));
+                    if (hubModels.length > 0) {
+                        detail.quota.models = hubModels;
+                    }
+                    if ((!detail.quota.subscription_tier || String(detail.quota.subscription_tier).trim() === '') &&
+                        hubTier) {
+                        detail.quota.subscription_tier = hubTier;
+                    }
+                    detail.quota.last_updated = Math.floor(Date.now() / 1000);
+                    if (this.writeAccountDetailSafe(detailPath, detail)) {
+                        this.memoryQuotaFallback.delete(currentId);
+                    }
+                    else {
+                        this.memoryQuotaFallback.set(currentId, detail.quota);
+                    }
+                    this.invalidateAccountsCache();
+                    return true;
                 }
-                const normalizedGroups = groups.map((g) => ({
-                    display_name: g.displayName ?? g.display_name ?? '',
-                    description: g.description ?? '',
-                    buckets: (Array.isArray(g.buckets) ? g.buckets : []).map((b) => ({
-                        bucket_id: b.bucketId ?? b.bucket_id ?? '',
-                        window: b.window ?? '',
-                        remaining_fraction: typeof b.remainingFraction === 'number'
-                            ? b.remainingFraction
-                            : typeof b.remaining_fraction === 'number'
-                                ? b.remaining_fraction
-                                : 0,
-                        remaining_fraction_known: true,
-                        reset_time: b.resetTime ?? b.reset_time ?? '',
-                        display_name: b.displayName ?? b.display_name ?? '',
-                        description: b.description ?? '',
-                    })),
-                }));
-                this.deleteG4ArgonPersistentEntry(currentId);
-                if (!detail.quota || typeof detail.quota !== 'object') {
-                    detail.quota = {};
-                }
-                detail.quota.quota_groups = normalizedGroups;
-                detail.quota.last_updated = Math.floor(Date.now() / 1000);
-                this.isSuppressingDirWatchNotify = true;
-                try {
-                    fs.writeFileSync(detailPath, JSON.stringify(detail, null, 2), 'utf-8');
-                }
-                finally {
-                    this.isSuppressingDirWatchNotify = false;
-                }
-                this.invalidateAccountsCache();
+                return false;
+            };
+            if (await tryEndpoints(endpoints)) {
+                return true;
+            }
+            const fallbackEndpoints = await this.discoverAgyHubEndpoints(true);
+            const triedKeys = new Set(endpoints.map((ep) => `${ep.port}:${ep.httpsPort || 0}:${ep.csrf}`));
+            const unseen = fallbackEndpoints.filter((ep) => !triedKeys.has(`${ep.port}:${ep.httpsPort || 0}:${ep.csrf}`));
+            if (unseen.length > 0 && (await tryEndpoints(unseen))) {
                 return true;
             }
         }
         catch { }
         return false;
     }
-    async discoverAgyHubEndpoints() {
-        const now = Date.now();
-        if (this.hubEndpointsCache && now - this.hubEndpointsCache.ts < 15000) {
-            return this.hubEndpointsCache.items;
-        }
+    async inspectAgyProcessEndpoints() {
         const items = [];
         try {
             let out = '';
@@ -662,54 +745,43 @@ class AntigravityService {
                 out = res.stdout || '';
             }
             for (const line of out.split(/\r?\n/)) {
-                const mp = /--hub-port=(\d+)/.exec(line);
-                const mc = /--csrf_token=([a-f0-9\-]+)/i.exec(line);
-                if (mp && mc) {
-                    items.push({ port: Number(mp[1]), csrf: mc[1] });
+                const ep = (0, hubClient_1.resolveHubEndpointFromCmdLine)(line);
+                if (ep) {
+                    items.push(ep);
                 }
             }
         }
         catch { }
-        this.hubEndpointsCache = { items, ts: now };
         return items;
     }
-    queryAgyHubQuotaGroups(port, csrf) {
-        return new Promise((resolve) => {
-            const body = '{}';
-            const req = http.request({
-                hostname: '127.0.0.1',
-                port,
-                path: '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary',
-                method: 'POST',
-                timeout: 1800,
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Connect-Protocol-Version': '1',
-                    'x-codeium-csrf-token': csrf,
-                    'Content-Length': Buffer.byteLength(body),
-                },
-            }, (res) => {
-                let raw = '';
-                res.on('data', (chunk) => (raw += chunk));
-                res.on('end', () => {
-                    try {
-                        const parsed = JSON.parse(raw);
-                        const groups = parsed?.response?.groups ?? parsed?.groups;
-                        resolve(Array.isArray(groups) ? groups : null);
-                    }
-                    catch {
-                        resolve(null);
-                    }
-                });
-            });
-            req.on('error', () => resolve(null));
-            req.on('timeout', () => {
-                req.destroy();
-                resolve(null);
-            });
-            req.write(body);
-            req.end();
-        });
+    async discoverAgyHubEndpoints(includeProcessScan = false) {
+        const now = Date.now();
+        if (!includeProcessScan &&
+            this.hubEndpointsCache &&
+            now - this.hubEndpointsCache.ts < 15000) {
+            return this.hubEndpointsCache.items;
+        }
+        const items = [];
+        const seen = new Set();
+        const pushUnique = (list) => {
+            for (const ep of list) {
+                const key = `${ep.port}:${ep.httpsPort || 0}:${ep.csrf}`;
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    items.push(ep);
+                }
+            }
+        };
+        pushUnique((0, hubClient_1.scanLiveHubDaemonFiles)());
+        if (items.length === 0 || includeProcessScan) {
+            pushUnique(await this.inspectAgyProcessEndpoints());
+        }
+        const ver = items.find((ep) => ep.lsVersion)?.lsVersion;
+        if (ver) {
+            this.cachedHubLsVersion = ver;
+        }
+        this.hubEndpointsCache = { items, ts: now };
+        return items;
     }
     /**
   
@@ -865,6 +937,7 @@ class AntigravityService {
         }
     }
     async fetchAccountsList() {
+        await this.syncActiveAccountFromAgyHub().catch(() => { });
         const toolsDir = (0, utils_1.getAntigravityToolsDir)();
         const accountsJsonPath = path.join(toolsDir, 'accounts.json');
         if (fs.existsSync(accountsJsonPath)) {

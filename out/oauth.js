@@ -33,9 +33,10 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ANTIGRAVITY_CLIENT_SECRET = exports.ANTIGRAVITY_CLIENT_ID = void 0;
+exports.ANTIGRAVITY_CLIENT_SECRET = exports.ANTIGRAVITY_CLIENT_ID = exports.resolveCloudCodeUserAgent = exports.DEFAULT_HUB_LS_VERSION = void 0;
 exports.requestGoogleApi = requestGoogleApi;
 exports.fetchAvailableModelsOnline = fetchAvailableModelsOnline;
+exports.retrieveUserQuotaSummaryOnline = retrieveUserQuotaSummaryOnline;
 exports.exchangeRefreshToken = exchangeRefreshToken;
 exports.resolveTokenInfo = resolveTokenInfo;
 exports.loginWithGoogleBrowser = loginWithGoogleBrowser;
@@ -43,6 +44,10 @@ const http = __importStar(require("http"));
 const https = __importStar(require("https"));
 const url_1 = require("url");
 const vscode = __importStar(require("vscode"));
+const accountQuota_1 = require("./accountQuota");
+const hubClient_1 = require("./hubClient");
+Object.defineProperty(exports, "DEFAULT_HUB_LS_VERSION", { enumerable: true, get: function () { return hubClient_1.DEFAULT_HUB_LS_VERSION; } });
+Object.defineProperty(exports, "resolveCloudCodeUserAgent", { enumerable: true, get: function () { return hubClient_1.resolveCloudCodeUserAgent; } });
 const utils_1 = require("./utils");
 function decodeStr(b64) {
     return Buffer.from(b64, 'base64').toString('utf8');
@@ -173,44 +178,30 @@ function requestGoogleApi(urlStr, postData, extraHeaders) {
         proxyReq.end();
     });
 }
-/**
- * 内存级回退查询：当 GCP Standard 等账号经 agy-switch refresh 后 models 仍为空时，
- * 直接通过 OAuth Bearer Token 请求 Cloud Code fetchAvailableModels 获取各模型剩余比例与重置时间。
- */
-async function fetchAvailableModelsOnline(accessToken, projectId) {
-    const payload = projectId && projectId.trim() !== '' ? JSON.stringify({ project: projectId.trim() }) : '{}';
+const CLOUD_CODE_HOSTS = [
+    'https://daily-cloudcode-pa.googleapis.com',
+    'https://daily-cloudcode-pa.sandbox.googleapis.com',
+    'https://cloudcode-pa.googleapis.com',
+];
+async function postCloudCodeRpc(method, accessToken, projectId, lsVersion, parse) {
+    const trimmedProj = typeof projectId === 'string' ? projectId.trim() : '';
+    const payload = trimmedProj ? JSON.stringify({ project: trimmedProj }) : '{}';
     const headers = {
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
-        'User-Agent': 'antigravity/1.15.8 windows/amd64',
+        'User-Agent': (0, hubClient_1.resolveCloudCodeUserAgent)(lsVersion),
     };
-    const endpoints = [
-        'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
-        'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels',
-        'https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
-    ];
-    for (const endpoint of endpoints) {
+    for (const host of CLOUD_CODE_HOSTS) {
+        const endpoint = `${host}/v1internal:${method}`;
         try {
-            const res = await requestGoogleApi(endpoint, payload, headers);
-            if (res.status === 200 && res.data && typeof res.data.models === 'object') {
-                const list = [];
-                for (const [modelName, info] of Object.entries(res.data.models)) {
-                    if (!info || typeof info !== 'object')
-                        continue;
-                    const qInfo = info.quotaInfo || {};
-                    const rawFrac = typeof qInfo.remainingFraction === 'number' && !isNaN(qInfo.remainingFraction)
-                        ? Math.max(0, Math.min(1, qInfo.remainingFraction))
-                        : 1;
-                    list.push({
-                        name: modelName,
-                        percentage: Math.round(rawFrac * 100),
-                        observed_remaining_fraction: rawFrac,
-                        reset_time: typeof qInfo.resetTime === 'string' ? qInfo.resetTime : '',
-                        display_name: typeof info.displayName === 'string' ? info.displayName : undefined,
-                    });
-                }
-                if (list.length > 0) {
-                    return list;
+            let res = await requestGoogleApi(endpoint, payload, headers);
+            if (res.status === 400 && trimmedProj) {
+                res = await requestGoogleApi(endpoint, '{}', headers);
+            }
+            if (res.status === 200 && res.data) {
+                const parsed = parse(res.data);
+                if (parsed !== null) {
+                    return parsed;
                 }
             }
         }
@@ -218,7 +209,56 @@ async function fetchAvailableModelsOnline(accessToken, projectId) {
             // try next endpoint
         }
     }
-    return [];
+    return null;
+}
+/**
+ * 内存级或持久化回退查询：使用现代 Hub User-Agent 请求 Cloud Code fetchAvailableModels，
+ * 获取实时模型列表（如 Gemini 4 Neon/Carbon/Hydrogen、Opus 5.5）与各模型剩余比例。
+ */
+async function fetchAvailableModelsOnline(accessToken, projectId, lsVersion) {
+    const result = await postCloudCodeRpc('fetchAvailableModels', accessToken, projectId, lsVersion, (data) => {
+        if (!data || typeof data.models !== 'object' || !data.models) {
+            return null;
+        }
+        const list = [];
+        for (const [modelName, info] of Object.entries(data.models)) {
+            if (!info || typeof info !== 'object' || info.disabled === true)
+                continue;
+            const qInfo = info.quotaInfo && typeof info.quotaInfo === 'object' ? info.quotaInfo : {};
+            const resetTime = typeof qInfo.resetTime === 'string' ? qInfo.resetTime : '';
+            const rawFrac = typeof qInfo.remainingFraction === 'number' && !isNaN(qInfo.remainingFraction)
+                ? Math.max(0, Math.min(1, qInfo.remainingFraction))
+                : resetTime !== ''
+                    ? 0
+                    : 1;
+            const bucketId = typeof info.quotaBucketId === 'string' && info.quotaBucketId
+                ? info.quotaBucketId
+                : typeof qInfo.quotaBucketId === 'string' && qInfo.quotaBucketId
+                    ? qInfo.quotaBucketId
+                    : undefined;
+            list.push({
+                name: modelName,
+                percentage: Math.round(rawFrac * 100),
+                observed_remaining_fraction: rawFrac,
+                reset_time: resetTime,
+                display_name: typeof info.displayName === 'string' ? info.displayName : undefined,
+                ...(bucketId ? { quota_bucket_id: bucketId } : {}),
+            });
+        }
+        return list.length > 0 ? list : null;
+    });
+    return result ?? [];
+}
+/**
+ * 使用现代 Hub User-Agent 直接请求 Cloud Code retrieveUserQuotaSummary，
+ * 补齐旧版 agy-switch CLI 可能遗漏的 Gemini Models 周限额 / 5h 限额分组。
+ */
+async function retrieveUserQuotaSummaryOnline(accessToken, projectId, lsVersion) {
+    const result = await postCloudCodeRpc('retrieveUserQuotaSummary', accessToken, projectId, lsVersion, (data) => {
+        const groups = (0, accountQuota_1.normalizeCloudCodeQuotaSummary)(data);
+        return groups.length > 0 ? groups : null;
+    });
+    return result ?? [];
 }
 async function exchangeRefreshToken(refreshToken) {
     const params = new url_1.URLSearchParams({

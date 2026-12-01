@@ -34,7 +34,12 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 const assert = __importStar(require("assert"));
+const fs = __importStar(require("fs"));
+const http = __importStar(require("http"));
+const os = __importStar(require("os"));
+const path = __importStar(require("path"));
 const accountQuota_1 = require("../accountQuota");
+const hubClient_1 = require("../hubClient");
 const registeredTests = [];
 function test(name, fn) {
     registeredTests.push({ name, fn });
@@ -1641,6 +1646,230 @@ test('11.2 StatusBar handles dual groups, Gemini-exhausted models fallback, and 
     });
     assert.strictEqual(vmClaudeOnly.text, '$(sparkle) 反重力(Claude): 100% (5h) | 周 42% | 今日 5K');
     assert.strictEqual(vmClaudeOnly.alertLevel, 'none');
+});
+test('12.1 Hub discovery parses CLI without --csrf_token and reads daemon/hub_<port>.json', () => {
+    const modernLine = 'C:\\Users\\test\\.gemini\\bin\\agy.exe --hub --hub-port=41094 --app_data_dir=antigravity --add-dir=d:\\Sy\\gc2026';
+    const parsedModern = (0, accountQuota_1.parseAgyHubCmdLine)(modernLine);
+    assert.deepStrictEqual(parsedModern, {
+        port: 41094,
+        appDataDir: 'antigravity',
+    });
+    const legacyLine = '/usr/local/bin/agy --hub --hub-port=42001 --app_data_dir=agy-work --csrf_token=abc-123-def';
+    const parsedLegacy = (0, accountQuota_1.parseAgyHubCmdLine)(legacyLine);
+    assert.deepStrictEqual(parsedLegacy, {
+        port: 42001,
+        appDataDir: 'agy-work',
+        inlineCsrf: 'abc-123-def',
+    });
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hub-test-'));
+    try {
+        const daemonDir = path.join(tmpRoot, 'antigravity', 'daemon');
+        fs.mkdirSync(daemonDir, { recursive: true });
+        fs.writeFileSync(path.join(daemonDir, 'hub_41094.json'), JSON.stringify({
+            pid: process.pid,
+            httpPort: 41095,
+            httpsPort: 41096,
+            lsVersion: '2.36.0',
+            csrfToken: 'csrf-token-from-daemon-file',
+        }), 'utf-8');
+        // Dead PID file should be skipped by scanLiveHubDaemonFiles
+        fs.writeFileSync(path.join(daemonDir, 'hub_59999.json'), JSON.stringify({
+            pid: 9999999,
+            httpPort: 59999,
+            lsVersion: '2.35.0',
+            csrfToken: 'stale-csrf',
+        }), 'utf-8');
+        const ep = (0, hubClient_1.resolveHubEndpointFromCmdLine)(modernLine, tmpRoot);
+        assert.ok(ep);
+        assert.strictEqual(ep.port, 41095);
+        assert.strictEqual(ep.httpsPort, 41096);
+        assert.strictEqual(ep.csrf, 'csrf-token-from-daemon-file');
+        assert.strictEqual(ep.lsVersion, '2.36.0');
+        const scanned = (0, hubClient_1.scanLiveHubDaemonFiles)(tmpRoot, ['antigravity']);
+        assert.strictEqual(scanned.length, 1);
+        assert.strictEqual(scanned[0].port, 41095);
+        assert.strictEqual(scanned[0].csrf, 'csrf-token-from-daemon-file');
+        const legacyEp = (0, hubClient_1.resolveHubEndpointFromCmdLine)(legacyLine, tmpRoot);
+        assert.deepStrictEqual(legacyEp, { port: 42001, csrf: 'abc-123-def' });
+    }
+    finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+});
+test('12.2 Cloud Code & Hub RetrieveUserQuotaSummary parsing restores Gemini Weekly + 5h pools', () => {
+    const reset5h = isoAfterHours(4, 39);
+    const resetWeekly = isoAfterHours(167);
+    const resetClaudeWeekly = isoAfterHours(47);
+    // Shape 1: Hub RetrieveUserQuotaSummary response wrapper + proto3 omitted 0 remainingFraction
+    const hubSummary = (0, accountQuota_1.normalizeCloudCodeQuotaSummary)({
+        response: {
+            groups: [
+                {
+                    displayName: 'Gemini Models',
+                    buckets: [
+                        {
+                            bucketId: 'gemini-weekly',
+                            displayName: 'Weekly limit',
+                            window: 'weekly',
+                            remainingFraction: 0.94,
+                            resetTime: resetWeekly,
+                        },
+                        {
+                            bucketId: 'gemini-5h',
+                            displayName: '5h limit',
+                            window: '5h',
+                            remainingFraction: 0.77,
+                            resetTime: reset5h,
+                        },
+                    ],
+                },
+                {
+                    displayName: 'Claude and GPT models',
+                    buckets: [
+                        {
+                            bucketId: '3p-weekly',
+                            displayName: 'Weekly limit',
+                            window: 'weekly',
+                            remainingFraction: 0.18,
+                            resetTime: resetClaudeWeekly,
+                        },
+                        {
+                            bucketId: '3p-5h',
+                            displayName: '5h limit',
+                            window: '5h',
+                            remainingFraction: 1,
+                            resetTime: '',
+                        },
+                    ],
+                },
+            ],
+        },
+    });
+    const acc = (0, accountQuota_1.summarizeAccount)(makeAccount({
+        id: 'sijuly-test',
+        email: 'sijuly@example.com',
+        quota: {
+            subscription_tier: 'Google AI Pro',
+            quota_groups: hubSummary,
+        },
+    }), BASE_NOW_MS);
+    assert.strictEqual(acc.gemini5hPct, 77);
+    assert.strictEqual(acc.geminiWeeklyPct, 94);
+    assert.strictEqual(acc.claude5hPct, 100);
+    assert.strictEqual(acc.claudeWeeklyPct, 18);
+    const vm = (0, accountQuota_1.computeStatusBarViewModel)({
+        families: acc.quotaFamilies,
+        currentSummary: acc,
+        displayFormat: 'standard',
+        todayTokens: '12K',
+    });
+    assert.strictEqual(vm.text, '$(sparkle) 反重力: 77% (5h) | 周 94% | Claude 100%/18%(周) | 今日 12K');
+    // Shape 2: quotaSummary + proto3 omitted 0 remainingFraction when resetTime exists
+    const zeroGroups = (0, accountQuota_1.normalizeCloudCodeQuotaSummary)({
+        quotaSummary: {
+            buckets: [
+                { bucketId: 'gemini-weekly', window: 'QUOTA_WINDOW_WEEKLY', resetTime: resetWeekly },
+                { bucketId: 'gemini-5h', window: 'QUOTA_WINDOW_5H', remainingFraction: 0.6, resetTime: reset5h },
+            ],
+        },
+    });
+    assert.strictEqual(zeroGroups.length, 1);
+    assert.strictEqual(zeroGroups[0].buckets[0].window, 'weekly');
+    assert.strictEqual(zeroGroups[0].buckets[0].remaining_fraction, 0);
+    assert.strictEqual(zeroGroups[0].buckets[1].remaining_fraction, 0.6);
+});
+test('12.3 Hub GetUserStatus / CascadeModelConfigs parses G4 Neon/Carbon/Hydrogen + strips suffix cleanly', () => {
+    const statusPayload = {
+        userStatus: {
+            email: 'sijuly.he@gmail.com',
+            userTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+            cascadeModelConfigData: {
+                clientModelConfigs: [
+                    {
+                        label: 'Gemini 4 Neon Medium',
+                        modelOrAlias: { model: 'gemini-4-neon-medium' },
+                        quotaInfo: { remainingFraction: 0.77, resetTime: isoAfterHours(4) },
+                    },
+                    {
+                        label: 'Gemini 4 Carbon Medium',
+                        modelOrAlias: { model: 'gemini-4-carbon-medium' },
+                        quotaInfo: { remainingFraction: 0.77, resetTime: isoAfterHours(4) },
+                    },
+                    {
+                        label: 'Gemini 4 Hydrogen Extra High',
+                        modelOrAlias: { model: 'gemini-4-hydrogen-xhigh' },
+                        quotaInfo: { remainingFraction: 0.77, resetTime: isoAfterHours(4) },
+                    },
+                    {
+                        label: 'Claude Opus 5.5 Medium',
+                        modelOrAlias: { model: 'claude-opus-5-5-medium' },
+                        quotaInfo: { remainingFraction: 1, resetTime: '' },
+                    },
+                    {
+                        label: 'Disabled Model',
+                        modelOrAlias: { model: 'gemini-4-argon-disabled' },
+                        disabled: true,
+                        quotaInfo: { remainingFraction: 0 },
+                    },
+                ],
+            },
+        },
+    };
+    assert.strictEqual((0, accountQuota_1.extractUserEmailFromStatusResponse)(statusPayload), 'sijuly.he@gmail.com');
+    assert.strictEqual((0, accountQuota_1.extractSubscriptionTierFromStatusResponse)(statusPayload), 'g1-pro-tier');
+    const models = (0, accountQuota_1.extractModelsFromCascadeConfigs)(statusPayload);
+    assert.strictEqual(models.length, 4);
+    const avail = (0, accountQuota_1.extractAvailableModelNames)(models);
+    assert.deepStrictEqual(avail, [
+        'Gemini 4 Carbon',
+        'Gemini 4 Hydrogen',
+        'Gemini 4 Neon',
+        'Claude Opus 5.5',
+    ]);
+});
+test('12.4 queryAgyHubRpc & resolveCloudCodeUserAgent send expected headers & modern Hub User-Agent', async () => {
+    assert.strictEqual((0, hubClient_1.resolveCloudCodeUserAgent)('2.36.0', 'win32', 'x64'), 'antigravity/hub/2.36.0 (os_type=windows; arch=amd64)');
+    assert.strictEqual((0, hubClient_1.resolveCloudCodeUserAgent)(undefined, 'darwin', 'arm64'), 'antigravity/hub/2.36.0 (os_type=darwin; arch=arm64)');
+    let seenCsrf = '';
+    let seenProto = '';
+    let seenPath = '';
+    const server = http.createServer((req, res) => {
+        seenCsrf = String(req.headers['x-codeium-csrf-token'] || '');
+        seenProto = String(req.headers['connect-protocol-version'] || '');
+        seenPath = req.url || '';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+            response: {
+                groups: [
+                    {
+                        displayName: 'Gemini Models',
+                        buckets: [
+                            {
+                                bucketId: 'gemini-weekly',
+                                window: 'weekly',
+                                remainingFraction: 0.94,
+                                resetTime: isoAfterHours(160),
+                            },
+                        ],
+                    },
+                ],
+            },
+        }));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    try {
+        const addr = server.address();
+        const res = await (0, hubClient_1.queryAgyHubRpc)({ port: addr.port, csrf: 'mock-csrf-42' }, 'RetrieveUserQuotaSummary', {});
+        assert.strictEqual(seenCsrf, 'mock-csrf-42');
+        assert.strictEqual(seenProto, '1');
+        assert.strictEqual(seenPath, '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary');
+        const groups = (0, accountQuota_1.normalizeCloudCodeQuotaSummary)(res);
+        assert.strictEqual(groups.length, 1);
+        assert.strictEqual(groups[0].buckets[0].remaining_fraction, 0.94);
+    }
+    finally {
+        await new Promise((resolve) => server.close(() => resolve()));
+    }
 });
 async function runAll() {
     let passed = 0;

@@ -29,6 +29,11 @@ exports.runBoundedBatchRefresh = runBoundedBatchRefresh;
 exports.getAccountStatusEmoji = getAccountStatusEmoji;
 exports.formatAccountQuickPickDisplay = formatAccountQuickPickDisplay;
 exports.computeStatusBarViewModel = computeStatusBarViewModel;
+exports.parseAgyHubCmdLine = parseAgyHubCmdLine;
+exports.normalizeCloudCodeQuotaSummary = normalizeCloudCodeQuotaSummary;
+exports.extractModelsFromCascadeConfigs = extractModelsFromCascadeConfigs;
+exports.extractUserEmailFromStatusResponse = extractUserEmailFromStatusResponse;
+exports.extractSubscriptionTierFromStatusResponse = extractSubscriptionTierFromStatusResponse;
 function clamp01(val) {
     if (isNaN(val))
         return 0;
@@ -136,6 +141,7 @@ function extractAvailableModelNames(models) {
         else {
             label = label
                 .replace(/\s*\((?:Low|Medium|High|XHigh|Minimal|Thinking)\)\s*$/i, '')
+                .replace(/\s+(?:Extra\s+High|Low|Medium|High|XHigh|Minimal|Thinking)\s*$/i, '')
                 .trim();
         }
         if (!label)
@@ -188,23 +194,35 @@ function isOpus55ModelName(name) {
 function isImageModelName(name) {
     return /image/i.test(name || '');
 }
-function normalizeRawBucketFields(raw, fallbackId = '') {
+function normalizeRawBucketFields(raw, fallbackId = '', options) {
     if (!raw || typeof raw !== 'object')
         return null;
     const bucketId = String(raw.bucket_id ?? raw.bucketId ?? fallbackId ?? '').trim();
-    const rawFrac = typeof raw.remaining_fraction === 'number'
+    const explicitFrac = typeof raw.remaining_fraction === 'number'
         ? raw.remaining_fraction
         : typeof raw.remainingFraction === 'number'
             ? raw.remainingFraction
             : typeof raw.percentage === 'number'
                 ? raw.percentage / 100
                 : null;
+    const hasSummaryIdentity = options?.allowZeroFallback &&
+        Boolean(bucketId ||
+            raw.window ||
+            raw.reset_time ||
+            raw.resetTime ||
+            raw.display_name ||
+            raw.displayName ||
+            raw.disabled);
+    const rawFrac = explicitFrac !== null ? explicitFrac : hasSummaryIdentity ? 0 : null;
     if (rawFrac === null || isNaN(rawFrac)) {
         return null;
     }
+    const dispName = String(raw.display_name ?? raw.displayName ?? '').trim();
     let win = String(raw.window || '').toLowerCase();
     if (win !== '5h' && win !== 'weekly') {
-        if (/weekly|week|7d/i.test(bucketId) || /weekly|week|7d/i.test(win)) {
+        if (/weekly|week|7d|1w/i.test(bucketId) ||
+            /weekly|week|7d|1w/i.test(win) ||
+            /weekly|week|7d/i.test(dispName)) {
             win = 'weekly';
         }
         else {
@@ -216,12 +234,23 @@ function normalizeRawBucketFields(raw, fallbackId = '') {
         : typeof raw.resetTime === 'string'
             ? raw.resetTime
             : '';
-    return {
+    const bucket = {
         bucket_id: bucketId,
         window: win,
         remaining_fraction: clamp01(rawFrac),
         reset_time: resetTime,
     };
+    if (options?.allowZeroFallback || typeof raw.remaining_fraction_known === 'boolean') {
+        bucket.remaining_fraction_known =
+            typeof raw.remaining_fraction_known === 'boolean' ? raw.remaining_fraction_known : true;
+    }
+    if (dispName) {
+        bucket.display_name = dispName;
+    }
+    if (typeof raw.description === 'string' && raw.description) {
+        bucket.description = raw.description;
+    }
+    return bucket;
 }
 /**
  * 兼容数组结构与对象/字典结构的 quota_groups（同时兼容 snake_case 与 camelCase 字段）：
@@ -229,7 +258,7 @@ function normalizeRawBucketFields(raw, fallbackId = '') {
  * 2) 字典映射: { "gemini-5h": { remaining_fraction: 0.9, reset_time: "..." }, "gemini-weekly": { ... }, "3p-5h": { ... } }
  * 3) 分组字典: { "gemini": { display_name: "...", buckets: [...] } }
  */
-function normalizeQuotaGroups(rawGroups) {
+function normalizeQuotaGroups(rawGroups, options) {
     if (!rawGroups) {
         return [];
     }
@@ -245,14 +274,14 @@ function normalizeQuotaGroups(rawGroups) {
                     : undefined;
                 const buckets = [];
                 for (const b of item.buckets) {
-                    const nb = normalizeRawBucketFields(b);
+                    const nb = normalizeRawBucketFields(b, '', options);
                     if (nb)
                         buckets.push(nb);
                 }
                 out.push({ display_name: displayName, description, buckets });
             }
             else {
-                const parsed = normalizeSingleBucket(item.bucket_id ?? item.bucketId ?? '', item);
+                const parsed = normalizeSingleBucket(item.bucket_id ?? item.bucketId ?? '', item, options);
                 if (parsed) {
                     appendBucketToGroups(out, parsed.groupName, parsed.bucket);
                 }
@@ -270,14 +299,14 @@ function normalizeQuotaGroups(rawGroups) {
                 const description = typeof val.description === 'string' ? val.description : undefined;
                 const buckets = [];
                 for (const b of val.buckets) {
-                    const nb = normalizeRawBucketFields(b);
+                    const nb = normalizeRawBucketFields(b, '', options);
                     if (nb)
                         buckets.push(nb);
                 }
                 out.push({ display_name: displayName, description, buckets });
             }
             else {
-                const parsed = normalizeSingleBucket(val.bucket_id ?? val.bucketId ?? key, val);
+                const parsed = normalizeSingleBucket(val.bucket_id ?? val.bucketId ?? key, val, options);
                 if (parsed) {
                     appendBucketToGroups(out, parsed.groupName, parsed.bucket);
                 }
@@ -287,8 +316,8 @@ function normalizeQuotaGroups(rawGroups) {
     }
     return [];
 }
-function normalizeSingleBucket(rawBucketId, val) {
-    const bucket = normalizeRawBucketFields(val, rawBucketId);
+function normalizeSingleBucket(rawBucketId, val, options) {
+    const bucket = normalizeRawBucketFields(val, rawBucketId, options);
     if (!bucket)
         return null;
     const lower = bucket.bucket_id.toLowerCase();
@@ -1458,5 +1487,124 @@ function computeStatusBarViewModel(params) {
         fiveHourGeminiFraction,
         weeklyGeminiFraction,
     };
+}
+/**
+ * 解析 agy.exe --hub 进程命令行参数，提取 --hub-port、--app_data_dir 与可选内联 --csrf_token。
+ */
+function parseAgyHubCmdLine(line) {
+    if (!line || typeof line !== 'string')
+        return null;
+    const mp = /--hub-port=(?:"(\d+)"|(\d+))/.exec(line);
+    const port = Number(mp?.[1] ?? mp?.[2] ?? 0);
+    if (!Number.isInteger(port) || port <= 0) {
+        return null;
+    }
+    const md = /--app_data_dir=(?:"([^"]+)"|'([^']+)'|([^\s"']+))/.exec(line);
+    const appDataDir = (md?.[1] ?? md?.[2] ?? md?.[3] ?? 'antigravity').trim() || 'antigravity';
+    const mc = /--csrf_token=(?:"([a-f0-9-]+)"|'([a-f0-9-]+)'|([a-f0-9-]+))/i.exec(line);
+    const inlineCsrf = mc?.[1] ?? mc?.[2] ?? mc?.[3];
+    return {
+        port,
+        appDataDir,
+        ...(inlineCsrf ? { inlineCsrf } : {}),
+    };
+}
+/**
+ * 统一解析 RetrieveUserQuotaSummary (本地 Hub 或云端 v1internal:retrieveUserQuotaSummary) 返回，
+ * 同时兼容 response.groups / quotaSummary.groups / groups / buckets 结构并处理 proto3 零值省略。
+ */
+function normalizeCloudCodeQuotaSummary(raw) {
+    if (!raw || typeof raw !== 'object')
+        return [];
+    const container = raw.response ?? raw.quotaSummary ?? raw.quota_summary ?? raw;
+    if (!container || typeof container !== 'object')
+        return [];
+    const groups = normalizeQuotaGroups(container.groups, { allowZeroFallback: true }).filter((g) => g.buckets.length > 0 || Boolean(g.display_name));
+    if (groups.some((g) => g.buckets.length > 0)) {
+        return groups;
+    }
+    if (container.buckets) {
+        return normalizeQuotaGroups(container.buckets, { allowZeroFallback: true });
+    }
+    return [];
+}
+/**
+ * 从 Hub GetUserStatus 或 GetCascadeModelConfigData 响应中提取当前账号可用的非禁用模型列表。
+ */
+function extractModelsFromCascadeConfigs(parsed) {
+    if (!parsed || typeof parsed !== 'object')
+        return [];
+    const rawConfigs = parsed.clientModelConfigs ??
+        parsed.cascadeModelConfigData?.clientModelConfigs ??
+        parsed.userStatus?.cascadeModelConfigData?.clientModelConfigs ??
+        parsed.response?.clientModelConfigs;
+    if (!Array.isArray(rawConfigs))
+        return [];
+    const list = [];
+    for (const cfg of rawConfigs) {
+        if (!cfg || typeof cfg !== 'object' || cfg.disabled === true)
+            continue;
+        const rawName = String(cfg.modelOrAlias?.model ??
+            cfg.modelOrAlias?.alias ??
+            cfg.modelId ??
+            cfg.model ??
+            cfg.name ??
+            cfg.label ??
+            '').trim();
+        if (!rawName)
+            continue;
+        const qInfo = cfg.quotaInfo && typeof cfg.quotaInfo === 'object' ? cfg.quotaInfo : {};
+        const resetTime = typeof qInfo.resetTime === 'string' ? qInfo.resetTime : '';
+        const rawFrac = typeof qInfo.remainingFraction === 'number' && !isNaN(qInfo.remainingFraction)
+            ? clamp01(qInfo.remainingFraction)
+            : resetTime !== ''
+                ? 0
+                : 1;
+        const disp = typeof cfg.label === 'string' && cfg.label.trim()
+            ? cfg.label.trim()
+            : typeof cfg.displayName === 'string' && cfg.displayName.trim()
+                ? cfg.displayName.trim()
+                : undefined;
+        const bucketId = typeof cfg.quotaBucketId === 'string' && cfg.quotaBucketId
+            ? cfg.quotaBucketId
+            : typeof qInfo.quotaBucketId === 'string' && qInfo.quotaBucketId
+                ? qInfo.quotaBucketId
+                : undefined;
+        list.push({
+            name: rawName,
+            percentage: Math.round(rawFrac * 100),
+            observed_remaining_fraction: rawFrac,
+            reset_time: resetTime,
+            ...(disp ? { display_name: disp } : {}),
+            ...(bucketId ? { quota_bucket_id: bucketId } : {}),
+        });
+    }
+    return list;
+}
+function extractUserEmailFromStatusResponse(parsed) {
+    const raw = parsed?.userStatus?.email ?? parsed?.email;
+    if (typeof raw !== 'string')
+        return undefined;
+    const trimmed = raw.trim();
+    return trimmed || undefined;
+}
+function extractSubscriptionTierFromStatusResponse(parsed) {
+    const userTier = parsed?.userStatus?.userTier;
+    if (typeof userTier === 'string' && userTier.trim()) {
+        return userTier.trim();
+    }
+    if (userTier && typeof userTier === 'object') {
+        const id = typeof userTier.id === 'string' ? userTier.id.trim() : '';
+        const name = typeof userTier.name === 'string' ? userTier.name.trim() : '';
+        if (id)
+            return id;
+        if (name)
+            return name;
+    }
+    const planName = parsed?.planInfo?.planName;
+    if (typeof planName === 'string' && planName.trim()) {
+        return planName.trim();
+    }
+    return undefined;
 }
 //# sourceMappingURL=accountQuota.js.map

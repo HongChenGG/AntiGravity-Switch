@@ -3,6 +3,9 @@ export interface QuotaBucket {
   window: string;
   remaining_fraction: number;
   reset_time: string;
+  remaining_fraction_known?: boolean;
+  display_name?: string;
+  description?: string;
 }
 
 export interface QuotaGroup {
