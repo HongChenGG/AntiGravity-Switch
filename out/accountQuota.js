@@ -28,6 +28,7 @@ exports.computePoolStats = computePoolStats;
 exports.runBoundedBatchRefresh = runBoundedBatchRefresh;
 exports.getAccountStatusEmoji = getAccountStatusEmoji;
 exports.formatAccountQuickPickDisplay = formatAccountQuickPickDisplay;
+exports.computeStatusBarViewModel = computeStatusBarViewModel;
 function clamp01(val) {
     if (isNaN(val))
         return 0;
@@ -170,7 +171,10 @@ function extractAvailableModelNames(models) {
     });
 }
 function isGemini38ModelName(name) {
-    return /gemini[\s\-_.]*3[\s\-_.]*8|gemini[\s\-_.]*3[\s\-_.]*1[\s\-_.]*pro/i.test(name || '');
+    if (!name || /disabled|sonar|tiered/i.test(name)) {
+        return false;
+    }
+    return /gemini[\s\-_.]*3[\s\-_.]*8|gemini[\s\-_.]*3[\s\-_.]*1[\s\-_.]*pro/i.test(name);
 }
 function isClaudeModelName(name) {
     return /claude/i.test(name || '');
@@ -1285,6 +1289,174 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
         label,
         description,
         detail: detailSegments.length > 0 ? `   ${detailSegments.join('  |  ')}` : '',
+    };
+}
+function formatFractionPct(fraction) {
+    if (fraction === undefined || fraction === null || isNaN(fraction)) {
+        return '--';
+    }
+    return `${Math.round(fraction * 100)}%`;
+}
+/**
+ * 计算 VS Code 底部状态栏显示文本与告警级别：
+ * - 当云端返回 Gemini Models（含 5h 与周池）时优先主显 Gemini，并在 Claude 有消耗或 full 模式追加 Claude 5h/周；
+ * - 当云端未下发 Gemini Models 组（如 Opus 5.5 账号仅返回 Claude and GPT models）时，
+ *   不再输出无意义的 `周 --`，而是并列展示 Gemini 5h 与 Claude 5h/周（并将 Claude 纳入预警底色）；
+ * - 仅有 Claude/3P 组时直接以 Claude 为主显。
+ */
+function computeStatusBarViewModel(params) {
+    const { families, currentSummary, displayFormat, todayTokens } = params;
+    const primary = families.find((f) => f.key === 'gemini') ||
+        families.find((f) => f.key === 'gemini-4') ||
+        null;
+    const claudeFam = families.find((f) => f.role === 'claude' || f.key === 'claude-gpt') || null;
+    let fiveHourGeminiFraction = primary?.fiveHour ?? null;
+    let weeklyGeminiFraction = primary?.weekly ?? null;
+    if (currentSummary) {
+        if (fiveHourGeminiFraction === null && currentSummary.gemini5hPct !== null) {
+            fiveHourGeminiFraction = currentSummary.gemini5hPct / 100;
+        }
+        if (weeklyGeminiFraction === null && currentSummary.geminiWeeklyPct !== null) {
+            weeklyGeminiFraction = currentSummary.geminiWeeklyPct / 100;
+        }
+    }
+    const fiveHourPercentStr = formatFractionPct(fiveHourGeminiFraction);
+    const weeklyPercentStr = formatFractionPct(weeklyGeminiFraction);
+    const extraNonClaude = families.filter((f) => f.key !== primary?.key && f.role !== 'claude' && f.key !== 'claude-gpt');
+    const extraCompact = extraNonClaude
+        .map((f) => {
+        const tag = f.key === 'gemini-4' ? 'G4' : f.displayName.slice(0, 6);
+        const lowMark = (f.weekly !== null ? f.weekly : f.fiveHour ?? 1) <= 0.1 ? '⚠' : '';
+        const val = f.fiveHour !== null && f.weekly !== null
+            ? `${formatFractionPct(f.fiveHour)}/${formatFractionPct(f.weekly)}`
+            : formatFractionPct(f.fiveHour ?? f.weekly);
+        return ` | ${tag}${lowMark} ${val}`;
+    })
+        .join('');
+    const extraFull = extraNonClaude
+        .map((f) => {
+        const tag = f.key === 'gemini-4' ? 'G4' : f.displayName.slice(0, 6);
+        return ` | ${tag} 5h ${formatFractionPct(f.fiveHour)} | ${tag} 周 ${formatFractionPct(f.weekly)}`;
+    })
+        .join('');
+    const claudeWarn = claudeFam &&
+        (claudeFam.weekly !== null ? claudeFam.weekly : claudeFam.fiveHour ?? 1) <= 0.1
+        ? '⚠'
+        : '';
+    const claudeFiveStr = claudeFam ? formatFractionPct(claudeFam.fiveHour) : '--';
+    const claudeWeeklyStr = claudeFam ? formatFractionPct(claudeFam.weekly) : '--';
+    const claudeCompactPair = claudeFam
+        ? claudeFam.fiveHour !== null && claudeFam.weekly !== null
+            ? `${claudeFiveStr}/${claudeWeeklyStr}(周)`
+            : claudeFam.weekly !== null
+                ? `周 ${claudeWeeklyStr}`
+                : claudeFiveStr
+        : '';
+    const claudeHasQuota = Boolean(claudeFam) && (claudeFam.fiveHour !== null || claudeFam.weekly !== null);
+    const claudeConsumed = Boolean(claudeFam) &&
+        ((claudeFam.fiveHour !== null && claudeFam.fiveHour < 1) ||
+            (claudeFam.weekly !== null && claudeFam.weekly < 1));
+    let text;
+    if (fiveHourGeminiFraction === null &&
+        weeklyGeminiFraction === null &&
+        claudeHasQuota) {
+        const cLabel = '反重力(Claude)';
+        switch (displayFormat) {
+            case 'compact':
+                text = `$(sparkle) ${cLabel}: ${claudeFiveStr} (5h)${extraCompact}`;
+                break;
+            case '5h-only':
+                text = `$(sparkle) ${cLabel}: ${claudeFiveStr} (5h)${extraCompact} | 今日 ${todayTokens}`;
+                break;
+            case 'full':
+                text = `$(sparkle) ${cLabel}: 5h ${claudeFiveStr} | 周 ${claudeWeeklyStr}${extraFull} | 今日 ${todayTokens}`;
+                break;
+            case 'standard':
+            default:
+                text = `$(sparkle) ${cLabel}: ${claudeFiveStr} (5h) | 周 ${claudeWeeklyStr}${extraCompact} | 今日 ${todayTokens}`;
+                break;
+        }
+    }
+    else if (fiveHourGeminiFraction !== null && weeklyGeminiFraction === null) {
+        const claudeSeg = claudeHasQuota ? ` | Claude${claudeWarn} ${claudeCompactPair}` : '';
+        const claudeSegShort = claudeHasQuota
+            ? ` | C${claudeWarn} ${claudeCompactPair}`
+            : '';
+        const claudeFullSeg = claudeHasQuota
+            ? ` | Claude 5h ${claudeFiveStr} | Claude 周 ${claudeWeeklyStr}`
+            : '';
+        const gPrefix = claudeHasQuota ? 'Gemini ' : '';
+        switch (displayFormat) {
+            case 'compact':
+                text = `$(sparkle) 反重力: ${claudeHasQuota ? 'G ' : ''}${fiveHourPercentStr} (5h)${claudeSegShort}${extraCompact}`;
+                break;
+            case '5h-only':
+                text = `$(sparkle) 反重力: ${gPrefix}${fiveHourPercentStr} (5h)${claudeSeg}${extraCompact} | 今日 ${todayTokens}`;
+                break;
+            case 'full':
+                text = `$(sparkle) 反重力: ${gPrefix}5h ${fiveHourPercentStr}${claudeFullSeg}${extraFull} | 今日 ${todayTokens}`;
+                break;
+            case 'standard':
+            default:
+                text = `$(sparkle) 反重力: ${gPrefix}${fiveHourPercentStr} (5h)${claudeSeg}${extraCompact} | 今日 ${todayTokens}`;
+                break;
+        }
+    }
+    else {
+        const label = primary?.key === 'gemini-4' ? '反重力G4' : '反重力';
+        const showClaudeInCompact = claudeHasQuota && ((!primary && weeklyGeminiFraction !== null) || claudeConsumed);
+        const claudeSeg = showClaudeInCompact
+            ? ` | Claude${claudeWarn} ${claudeCompactPair}`
+            : '';
+        const claudeFullSeg = claudeHasQuota
+            ? ` | Claude 5h ${claudeFiveStr} | Claude 周 ${claudeWeeklyStr}`
+            : '';
+        switch (displayFormat) {
+            case 'compact':
+                text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h)${extraCompact}${showClaudeInCompact ? ` | C${claudeWarn} ${claudeCompactPair}` : ''}`;
+                break;
+            case '5h-only':
+                text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h)${extraCompact}${claudeSeg} | 今日 ${todayTokens}`;
+                break;
+            case 'full':
+                text = `$(sparkle) ${label}: 5h ${fiveHourPercentStr} | 周 ${weeklyPercentStr}${claudeFullSeg}${extraFull} | 今日 ${todayTokens}`;
+                break;
+            case 'standard':
+            default:
+                text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h) | 周 ${weeklyPercentStr}${extraCompact}${claudeSeg} | 今日 ${todayTokens}`;
+                break;
+        }
+    }
+    const watched = [];
+    if (primary) {
+        watched.push(primary);
+    }
+    else if (fiveHourGeminiFraction !== null || weeklyGeminiFraction !== null) {
+        watched.push({
+            key: 'gemini',
+            role: 'gemini',
+            displayName: 'Gemini',
+            fiveHour: fiveHourGeminiFraction,
+            weekly: weeklyGeminiFraction,
+        });
+    }
+    if (!primary && claudeFam) {
+        watched.push(claudeFam);
+    }
+    const anyLow = watched.some((f) => (f.fiveHour !== null && f.fiveHour <= 0.05) ||
+        (f.weekly !== null && f.weekly <= 0.1));
+    const anyWarn = watched.some((f) => (f.fiveHour !== null && f.fiveHour <= 0.2) ||
+        (f.weekly !== null && f.weekly <= 0.25));
+    const alertLevel = anyLow
+        ? 'error'
+        : anyWarn
+            ? 'warn'
+            : 'none';
+    return {
+        text,
+        alertLevel,
+        fiveHourGeminiFraction,
+        weeklyGeminiFraction,
     };
 }
 //# sourceMappingURL=accountQuota.js.map

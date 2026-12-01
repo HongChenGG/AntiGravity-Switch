@@ -1446,6 +1446,202 @@ test('10.3 Dynamic models & quota groups: future unknown models/groups are parse
     assert.ok(futureHtml.includes('Veo Video Models'));
     assert.ok(futureHtml.includes('80%'));
 });
+// ============================================================================
+// 11. Status Bar & Pool Weekly Quota Fallback when Gemini Group Omitted
+// ============================================================================
+test('11.1 Opus 5.5 account without Gemini Models in quota_groups: StatusBar displays Claude weekly instead of "周 --", excludes tiered 3.8 tag, and renders Claude limit badge', () => {
+    const { renderAccountPoolSection } = require('../dashboardAccountPool');
+    const reset5h = isoAfterHours(4);
+    const resetWeekly = isoAfterHours(47);
+    const opus55NoGeminiGroup = makeAccount({
+        id: 'opus55-claude-group-only',
+        email: 'sijuly.he@gmail.com',
+        quota: {
+            subscription_tier: 'Google AI Pro',
+            models: [
+                { name: 'gemini-3.8-flash-tiered', percentage: 89, reset_time: reset5h },
+                { name: 'gemini-3-flash', display_name: 'Gemini 3 Flash', percentage: 89, reset_time: reset5h },
+                { name: 'gemini-3.5-flash-lite', display_name: 'Gemini 3.5 Flash Lite', percentage: 89, reset_time: reset5h },
+                { name: 'claude-opus-5-5-high', display_name: 'Claude Opus 5.5 (High)', quota_bucket_id: '3p-5h', percentage: 100, reset_time: reset5h },
+            ],
+            quota_groups: [
+                {
+                    display_name: 'Claude and GPT models',
+                    description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+                    buckets: [
+                        { bucket_id: '3p-weekly', window: 'weekly', remaining_fraction: 0.1787, reset_time: resetWeekly },
+                        { bucket_id: '3p-5h', window: '5h', remaining_fraction: 1.0, reset_time: '' },
+                    ],
+                },
+            ],
+        },
+    });
+    const summary = (0, accountQuota_1.summarizeAccount)(opus55NoGeminiGroup, BASE_NOW_MS);
+    const families = (0, accountQuota_1.extractQuotaFamiliesFromRaw)(opus55NoGeminiGroup.quota?.quota_groups);
+    // gemini-3.8-flash-tiered is internal alias and should not add fake '3.8' capability tag
+    assert.strictEqual((0, accountQuota_1.isGemini38ModelName)('gemini-3.8-flash-tiered'), false);
+    assert.strictEqual(summary.hasGemini38, false);
+    assert.deepStrictEqual(summary.capabilityTags, ['G4', 'Opus 5.5']);
+    assert.strictEqual(summary.gemini5hPct, 89);
+    assert.strictEqual(summary.geminiWeeklyPct, null);
+    assert.strictEqual(summary.claude5hPct, 100);
+    assert.strictEqual(summary.claudeWeeklyPct, 18);
+    const vmStd = (0, accountQuota_1.computeStatusBarViewModel)({
+        families,
+        currentSummary: summary,
+        displayFormat: 'standard',
+        todayTokens: '1.2M',
+    });
+    assert.ok(!vmStd.text.includes('周 --'));
+    assert.strictEqual(vmStd.text, '$(sparkle) 反重力: Gemini 89% (5h) | Claude 100%/18%(周) | 今日 1.2M');
+    assert.strictEqual(vmStd.alertLevel, 'warn');
+    const vmFull = (0, accountQuota_1.computeStatusBarViewModel)({
+        families,
+        currentSummary: summary,
+        displayFormat: 'full',
+        todayTokens: '1.2M',
+    });
+    assert.strictEqual(vmFull.text, '$(sparkle) 反重力: Gemini 5h 89% | Claude 5h 100% | Claude 周 18% | 今日 1.2M');
+    const vmCompact = (0, accountQuota_1.computeStatusBarViewModel)({
+        families,
+        currentSummary: summary,
+        displayFormat: 'compact',
+        todayTokens: '1.2M',
+    });
+    assert.strictEqual(vmCompact.text, '$(sparkle) 反重力: G 89% (5h) | C 100%/18%(周)');
+    // Exhausted Claude weekly (0%) triggers error alert & pool badge
+    const opus55ClaudeExhausted = makeAccount({
+        id: 'opus55-claude-zero',
+        email: 'wei18778887879@gmail.com',
+        quota: {
+            subscription_tier: 'Google AI Pro',
+            models: [
+                { name: 'gemini-3-flash', display_name: 'Gemini 3 Flash', percentage: 100, reset_time: reset5h },
+                { name: 'claude-opus-5-5-high', display_name: 'Claude Opus 5.5 (High)', quota_bucket_id: '3p-5h', percentage: 100, reset_time: reset5h },
+            ],
+            quota_groups: [
+                {
+                    display_name: 'Claude and GPT models',
+                    buckets: [
+                        { bucket_id: '3p-weekly', window: 'weekly', remaining_fraction: 0, reset_time: resetWeekly },
+                        { bucket_id: '3p-5h', window: '5h', remaining_fraction: 1.0, reset_time: '' },
+                    ],
+                },
+            ],
+        },
+    });
+    const exhaustedSummary = (0, accountQuota_1.summarizeAccount)(opus55ClaudeExhausted, BASE_NOW_MS);
+    const vmErr = (0, accountQuota_1.computeStatusBarViewModel)({
+        families: (0, accountQuota_1.extractQuotaFamiliesFromRaw)(opus55ClaudeExhausted.quota?.quota_groups),
+        currentSummary: exhaustedSummary,
+        displayFormat: 'standard',
+        todayTokens: '0',
+    });
+    assert.strictEqual(vmErr.alertLevel, 'error');
+    assert.ok(vmErr.text.includes('Claude⚠ 100%/0%(周)'));
+    const poolHtml = renderAccountPoolSection([summary, exhaustedSummary], BASE_NOW_MS);
+    assert.ok(poolHtml.includes('仅5h池'));
+    assert.ok(poolHtml.includes('🔴 周限额耗尽'));
+});
+test('11.2 StatusBar handles dual groups, Gemini-exhausted models fallback, and Claude-only accounts cleanly', () => {
+    const reset5h = isoAfterHours(4);
+    const resetWeekly = isoAfterHours(120);
+    // Dual group with Claude untouched (100/100) vs consumed (100/40)
+    const dualAcc = makeAccount({
+        id: 'dual-pro',
+        email: 'dual@example.com',
+        quota: {
+            subscription_tier: 'Google AI Pro',
+            quota_groups: [
+                {
+                    display_name: 'Gemini Models',
+                    buckets: [
+                        { bucket_id: 'gemini-5h', window: '5h', remaining_fraction: 1.0, reset_time: reset5h },
+                        { bucket_id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.95, reset_time: resetWeekly },
+                    ],
+                },
+                {
+                    display_name: 'Claude and GPT models',
+                    buckets: [
+                        { bucket_id: '3p-5h', window: '5h', remaining_fraction: 1.0, reset_time: reset5h },
+                        { bucket_id: '3p-weekly', window: 'weekly', remaining_fraction: 1.0, reset_time: resetWeekly },
+                    ],
+                },
+            ],
+        },
+    });
+    const dualStd = (0, accountQuota_1.computeStatusBarViewModel)({
+        families: (0, accountQuota_1.extractQuotaFamiliesFromRaw)(dualAcc.quota?.quota_groups),
+        currentSummary: (0, accountQuota_1.summarizeAccount)(dualAcc, BASE_NOW_MS),
+        displayFormat: 'standard',
+        todayTokens: '50K',
+    });
+    assert.strictEqual(dualStd.text, '$(sparkle) 反重力: 100% (5h) | 周 95% | 今日 50K');
+    const dualFull = (0, accountQuota_1.computeStatusBarViewModel)({
+        families: (0, accountQuota_1.extractQuotaFamiliesFromRaw)(dualAcc.quota?.quota_groups),
+        currentSummary: (0, accountQuota_1.summarizeAccount)(dualAcc, BASE_NOW_MS),
+        displayFormat: 'full',
+        todayTokens: '50K',
+    });
+    assert.strictEqual(dualFull.text, '$(sparkle) 反重力: 5h 100% | 周 95% | Claude 5h 100% | Claude 周 100% | 今日 50K');
+    // Gemini hit 0% weekly from models fallback while Claude 100/100 in quota_groups
+    const geminiZeroFallback = makeAccount({
+        id: 'gemini-zero-models',
+        email: 'wei18177884445@gmail.com',
+        quota: {
+            subscription_tier: 'Google AI Pro',
+            models: [
+                { name: 'gemini-3-flash', display_name: 'Gemini 3 Flash', percentage: 0, reset_time: resetWeekly },
+                { name: 'claude-opus-5-5-high', display_name: 'Claude Opus 5.5 (High)', quota_bucket_id: '3p-5h', percentage: 100, reset_time: reset5h },
+            ],
+            quota_groups: [
+                {
+                    display_name: 'Claude and GPT models',
+                    buckets: [
+                        { bucket_id: '3p-weekly', window: 'weekly', remaining_fraction: 1.0, reset_time: '' },
+                        { bucket_id: '3p-5h', window: '5h', remaining_fraction: 1.0, reset_time: '' },
+                    ],
+                },
+            ],
+        },
+    });
+    const vmZero = (0, accountQuota_1.computeStatusBarViewModel)({
+        families: (0, accountQuota_1.extractQuotaFamiliesFromRaw)(geminiZeroFallback.quota?.quota_groups),
+        currentSummary: (0, accountQuota_1.summarizeAccount)(geminiZeroFallback, BASE_NOW_MS),
+        displayFormat: 'standard',
+        todayTokens: '10K',
+    });
+    assert.strictEqual(vmZero.text, '$(sparkle) 反重力: -- (5h) | 周 0% | Claude 100%/100%(周) | 今日 10K');
+    assert.strictEqual(vmZero.alertLevel, 'error');
+    // Claude-only (no Gemini quota at all)
+    const claudeOnly = makeAccount({
+        id: 'claude-only',
+        email: 'claude-only@example.com',
+        quota: {
+            subscription_tier: 'Google AI Pro',
+            models: [
+                { name: 'claude-opus-5-5-high', display_name: 'Claude Opus 5.5 (High)', quota_bucket_id: '3p-5h', percentage: 100, reset_time: reset5h },
+            ],
+            quota_groups: [
+                {
+                    display_name: 'Claude and GPT models',
+                    buckets: [
+                        { bucket_id: '3p-weekly', window: 'weekly', remaining_fraction: 0.42, reset_time: resetWeekly },
+                        { bucket_id: '3p-5h', window: '5h', remaining_fraction: 1.0, reset_time: '' },
+                    ],
+                },
+            ],
+        },
+    });
+    const vmClaudeOnly = (0, accountQuota_1.computeStatusBarViewModel)({
+        families: (0, accountQuota_1.extractQuotaFamiliesFromRaw)(claudeOnly.quota?.quota_groups),
+        currentSummary: (0, accountQuota_1.summarizeAccount)(claudeOnly, BASE_NOW_MS),
+        displayFormat: 'standard',
+        todayTokens: '5K',
+    });
+    assert.strictEqual(vmClaudeOnly.text, '$(sparkle) 反重力(Claude): 100% (5h) | 周 42% | 今日 5K');
+    assert.strictEqual(vmClaudeOnly.alertLevel, 'none');
+});
 async function runAll() {
     let passed = 0;
     for (const t of registeredTests) {

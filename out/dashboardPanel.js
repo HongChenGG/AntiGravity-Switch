@@ -374,8 +374,25 @@ class DashboardPanel {
             g4UsageTokens > 0);
         const pct = (f) => f === null || f === undefined ? '--' : (0, utils_1.formatPercent)(f);
         const remainPct = (f) => f === null || f === undefined ? 0 : Math.max(0, Math.min(100, Math.round(f * 100)));
-        const quotaRowsHtml = families.length
-            ? families
+        const hasGeminiFamInGroups = families.some((f) => f.role === 'gemini');
+        const displayFamilies = [...families];
+        if (!hasGeminiFamInGroups &&
+            currentSummary &&
+            (currentSummary.gemini5hPct !== null || currentSummary.geminiWeeklyPct !== null)) {
+            displayFamilies.unshift({
+                key: 'gemini',
+                role: 'gemini',
+                displayName: 'Gemini (实时模型)',
+                fiveHour: currentSummary.gemini5hPct !== null ? currentSummary.gemini5hPct / 100 : null,
+                weekly: currentSummary.geminiWeeklyPct !== null
+                    ? currentSummary.geminiWeeklyPct / 100
+                    : null,
+                fiveHourReset: currentSummary.gemini5hResetTime,
+                weeklyReset: currentSummary.geminiWeeklyResetTime,
+            });
+        }
+        const quotaRowsHtml = displayFamilies.length
+            ? displayFamilies
                 .map((f) => {
                 const fiveRow = f.fiveHour !== null
                     ? `
@@ -401,7 +418,10 @@ class DashboardPanel {
               <div class="progress-fill-amber" style="width: ${remainPct(f.weekly)}%;"></div>
             </div>`
                     : '';
-                return fiveRow + weekRow;
+                const noWeeklyHint = !hasGeminiFamInGroups && f.role === 'gemini' && f.weekly === null
+                    ? '<div class="kpi-sub" style="margin-top:2px;margin-bottom:4px;">云端未下发 Gemini 周配额组（仅显示 5h 窗口）</div>'
+                    : '';
+                return fiveRow + weekRow + noWeeklyHint;
             })
                 .join('')
             : '<div class="kpi-sub">暂无配额数据</div>';

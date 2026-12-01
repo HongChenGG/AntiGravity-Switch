@@ -57,85 +57,19 @@ class StatusBarController {
         }
         // 按配额族归纳（Gemini / Gemini 4 / Claude-GPT），多组不再互相覆盖
         const families = (0, utils_1.extractQuotaFamilies)(status.account?.quota?.quota_groups);
-        const primary = (0, utils_1.pickPrimaryGeminiFamily)(families);
-        const gemini4 = (0, utils_1.pickGemini4Family)(families);
         const currentSummary = status.account ? (0, accountQuota_1.summarizeAccount)(status.account) : null;
-        // 仅当云端仍返回独立 Gemini 4 配额组时追加 G4 独立段；
-        // 合并至统一 Gemini Models 池后，G4 与 3.8 共用主显的 5h/周 进度，不再重复追加
-        let fiveHourGeminiFraction = primary?.fiveHour ?? null;
-        let weeklyGeminiFraction = primary?.weekly ?? null;
-        // 无 quota_groups 时（例如 GCP Standard 账号），利用 summarizeAccount 优先提取 3.8 模型配额
-        if (fiveHourGeminiFraction === null &&
-            weeklyGeminiFraction === null &&
-            currentSummary) {
-            if (currentSummary.gemini5hPct !== null) {
-                fiveHourGeminiFraction = currentSummary.gemini5hPct / 100;
-            }
-            if (currentSummary.geminiWeeklyPct !== null) {
-                weeklyGeminiFraction = currentSummary.geminiWeeklyPct / 100;
-            }
-        }
         const todayTokens = (0, utils_1.formatTokens)(status.stats?.today?.total_tokens ?? 0);
-        const fiveHourPercentStr = fiveHourGeminiFraction !== null ? (0, utils_1.formatPercent)(fiveHourGeminiFraction) : '--';
-        const weeklyPercentStr = weeklyGeminiFraction !== null ? (0, utils_1.formatPercent)(weeklyGeminiFraction) : '--';
-        // 动态附加其他非主 Gemini、非 Claude 的独立配额组（例如未来 Google 新增或拆分的新池）
-        const extraNonClaude = families.filter((f) => f.key !== primary?.key && f.role !== 'claude');
-        const extraCompact = extraNonClaude
-            .map((f) => {
-            const tag = f.key === 'gemini-4' ? 'G4' : f.displayName.slice(0, 6);
-            const lowMark = (f.weekly !== null ? f.weekly : f.fiveHour ?? 1) <= 0.1 ? '⚠' : '';
-            const val = f.fiveHour !== null && f.weekly !== null
-                ? `${(0, utils_1.formatPercent)(f.fiveHour)}/${(0, utils_1.formatPercent)(f.weekly)}`
-                : (0, utils_1.formatPercent)(f.fiveHour ?? f.weekly);
-            return ` | ${tag}${lowMark} ${val}`;
-        })
-            .join('');
-        const extraFull = extraNonClaude
-            .map((f) => {
-            const tag = f.key === 'gemini-4' ? 'G4' : f.displayName.slice(0, 6);
-            return ` | ${tag} 5h ${(0, utils_1.formatPercent)(f.fiveHour)} | ${tag} 周 ${(0, utils_1.formatPercent)(f.weekly)}`;
-        })
-            .join('');
-        // 若只有 Gemini 4 配额组（无基础组），直接以 G4 为主显数据
-        const label = primary?.key === 'gemini-4' ? '反重力G4' : '反重力';
-        switch (displayFormat) {
-            case 'compact':
-                this.statusBarItem.text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h)${extraCompact}`;
-                break;
-            case '5h-only':
-                this.statusBarItem.text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h)${extraCompact} | 今日 ${todayTokens}`;
-                break;
-            case 'full':
-                this.statusBarItem.text = `$(sparkle) ${label}: 5h ${fiveHourPercentStr} | 周 ${weeklyPercentStr}${extraFull} | 今日 ${todayTokens}`;
-                break;
-            case 'standard':
-            default:
-                this.statusBarItem.text = `$(sparkle) ${label}: ${fiveHourPercentStr} (5h) | 周 ${weeklyPercentStr}${extraCompact} | 今日 ${todayTokens}`;
-                break;
-        }
-        // 预警配色：基础 Gemini 触线告警（同时覆盖 models-only 账号）
-        const watched = [];
-        if (primary) {
-            watched.push(primary);
-        }
-        else if (fiveHourGeminiFraction !== null || weeklyGeminiFraction !== null) {
-            watched.push({
-                key: 'gemini',
-                role: 'gemini',
-                displayName: 'Gemini',
-                fiveHour: fiveHourGeminiFraction,
-                weekly: weeklyGeminiFraction,
-            });
-        }
-        // 仅主显 Gemini 组参与底色告警（额外独立配额组仅在文字后加 ⚠ 提示）
-        const anyLow = watched.some((f) => (f.fiveHour !== null && f.fiveHour <= 0.05) ||
-            (f.weekly !== null && f.weekly <= 0.1));
-        const anyWarn = watched.some((f) => (f.fiveHour !== null && f.fiveHour <= 0.2) ||
-            (f.weekly !== null && f.weekly <= 0.25));
-        if (anyLow) {
+        const vm = (0, accountQuota_1.computeStatusBarViewModel)({
+            families,
+            currentSummary,
+            displayFormat,
+            todayTokens,
+        });
+        this.statusBarItem.text = vm.text;
+        if (vm.alertLevel === 'error') {
             this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
         }
-        else if (anyWarn) {
+        else if (vm.alertLevel === 'warn') {
             this.statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
         }
         else {
@@ -182,19 +116,31 @@ class StatusBarController {
         }
         md.appendMarkdown('\n');
         // 动态配额族摘要（展示云端返回的全部组与重置倒计时）
+        const hasGeminiFamInGroups = families.some((f) => f.role === 'gemini');
         for (const f of families) {
             const r5 = f.fiveHourReset ? ` (${(0, accountQuota_1.formatResetStatusText)(f.fiveHourReset)})` : '';
             const rw = f.weeklyReset ? ` (${(0, accountQuota_1.formatResetStatusText)(f.weeklyReset)})` : '';
             md.appendMarkdown(`- **${f.displayName}**: 5h \`${(0, utils_1.formatPercent)(f.fiveHour)}\`${r5} · 周 \`${(0, utils_1.formatPercent)(f.weekly)}\`${rw}\n`);
         }
-        if (families.length > 0) {
-            md.appendMarkdown('\n');
-        }
-        else if (currentSummary && currentSummary.effectiveGeminiPct !== null) {
-            const rStr = currentSummary.geminiResetTime
-                ? ` (${(0, accountQuota_1.formatResetStatusText)(currentSummary.geminiResetTime)})`
+        if (!hasGeminiFamInGroups &&
+            currentSummary &&
+            (currentSummary.gemini5hPct !== null || currentSummary.geminiWeeklyPct !== null)) {
+            const g5Str = currentSummary.gemini5hPct !== null ? `${currentSummary.gemini5hPct}%` : '--';
+            const gwStr = currentSummary.geminiWeeklyPct !== null
+                ? `${currentSummary.geminiWeeklyPct}%`
+                : '未独立下发';
+            const r5 = currentSummary.gemini5hResetTime
+                ? ` (${(0, accountQuota_1.formatResetStatusText)(currentSummary.gemini5hResetTime)})`
                 : '';
-            md.appendMarkdown(`- **Gemini**: 可用 \`${currentSummary.effectiveGeminiPct}%\`${rStr}\n\n`);
+            const rw = currentSummary.geminiWeeklyResetTime
+                ? ` (${(0, accountQuota_1.formatResetStatusText)(currentSummary.geminiWeeklyResetTime)})`
+                : '';
+            md.appendMarkdown(`- **Gemini (模型探测)**: 5h \`${g5Str}\`${r5} · 周 \`${gwStr}\`${rw}\n`);
+        }
+        if (families.length > 0 ||
+            (currentSummary &&
+                (currentSummary.gemini5hPct !== null || currentSummary.geminiWeeklyPct !== null))) {
+            md.appendMarkdown('\n');
         }
         // Quota details
         md.appendMarkdown('---\n');
@@ -213,7 +159,27 @@ class StatusBarController {
                     const remaining = `**${(0, utils_1.formatPercent)(bucket.remaining_fraction)}**`;
                     const resetHuman = (0, utils_1.formatTimeRemaining)(bucket.reset_time);
                     const resetLocal = (0, utils_1.formatDateLocal)(bucket.reset_time);
-                    md.appendMarkdown(`| ${group.display_name} | ${windowLabel} | ${remaining} | ${resetHuman} (${resetLocal}) |\n`);
+                    const resetText = resetLocal ? `${resetHuman} (${resetLocal})` : resetHuman;
+                    md.appendMarkdown(`| ${group.display_name} | ${windowLabel} | ${remaining} | ${resetText} |\n`);
+                }
+            }
+            if (!hasGeminiFamInGroups &&
+                currentSummary &&
+                (currentSummary.gemini5hPct !== null || currentSummary.geminiWeeklyPct !== null)) {
+                if (currentSummary.gemini5hPct !== null) {
+                    const rHuman = (0, utils_1.formatTimeRemaining)(currentSummary.gemini5hResetTime);
+                    const rLocal = (0, utils_1.formatDateLocal)(currentSummary.gemini5hResetTime);
+                    const rText = rLocal ? `${rHuman} (${rLocal})` : rHuman;
+                    md.appendMarkdown(`| Gemini (模型探测) | 5小时限额 (5-Hour) | **${currentSummary.gemini5hPct}%** | ${rText} |\n`);
+                }
+                if (currentSummary.geminiWeeklyPct !== null) {
+                    const rHuman = (0, utils_1.formatTimeRemaining)(currentSummary.geminiWeeklyResetTime);
+                    const rLocal = (0, utils_1.formatDateLocal)(currentSummary.geminiWeeklyResetTime);
+                    const rText = rLocal ? `${rHuman} (${rLocal})` : rHuman;
+                    md.appendMarkdown(`| Gemini (模型探测) | 周限额 (Weekly) | **${currentSummary.geminiWeeklyPct}%** | ${rText} |\n`);
+                }
+                else {
+                    md.appendMarkdown(`| Gemini (模型探测) | 周限额 (Weekly) | 未独立下发 | 云端仅返回 5h 窗口 |\n`);
                 }
             }
             md.appendMarkdown('\n');

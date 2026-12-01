@@ -276,6 +276,8 @@ function renderGemini38Cell(acc: AccountSummary, nowMs: number): string {
         ${
           acc.isFreeTier
             ? `<span class="ag-window-pair"><span class="ag-pill ag-pill-free" style="font-size:10px;margin-right:4px;">Flash</span>周 <strong class="${pctTextClass(acc.geminiWeeklyPct)}">${pw}</strong></span>`
+            : acc.gemini5hPct !== null && acc.geminiWeeklyPct === null
+            ? `<span class="ag-window-pair">5h <strong class="${pctTextClass(acc.gemini5hPct)}">${p5}</strong><span class="ag-sep">·</span><span class="ag-pct-muted" title="云端当前未下发 Gemini 周配额组，仅显示 5h 窗口（耗尽时转周重置）">仅5h池</span></span>`
             : `<span class="ag-window-pair">5h <strong class="${pctTextClass(acc.gemini5hPct)}">${p5}</strong><span class="ag-sep">·</span>周 <strong class="${pctTextClass(acc.geminiWeeklyPct)}">${pw}</strong></span>`
         }
 
@@ -341,6 +343,17 @@ function renderClaudeCell(acc: AccountSummary, nowMs: number): string {
           : 'ag-pill-opus46'
       }">${escapeHtml(claudeBadgeLabel)}</span>`;
 
+  let claudeLimitTag = '';
+  if (acc.isClaudeRateLimited) {
+    const reason =
+      acc.claudeLimitReason === 'weekly'
+        ? '周限额耗尽'
+        : acc.claudeLimitReason === '5h'
+        ? '5h限额耗尽'
+        : '限流冷却';
+    claudeLimitTag = `<span class="ag-limit-badge">🔴 ${reason}</span>`;
+  }
+
   const resetIso = acc.claudeWeeklyResetTime || acc.claudeResetTime || acc.claude5hResetTime;
 
   const resetText = resetIso
@@ -386,6 +399,8 @@ function renderClaudeCell(acc: AccountSummary, nowMs: number): string {
           周 <strong class="${pctTextClass(acc.claudeWeeklyPct)}">${pw}</strong>
 
         </span>
+
+        ${claudeLimitTag}
 
       </div>
 
