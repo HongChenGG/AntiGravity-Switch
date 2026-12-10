@@ -43,6 +43,7 @@ const util_1 = require("util");
 const accountQuota_1 = require("./accountQuota");
 const hubClient_1 = require("./hubClient");
 const oauth_1 = require("./oauth");
+const credentialSync_1 = require("./credentialSync");
 const utils_1 = require("./utils");
 const execFileAsync = (0, util_1.promisify)(child_process_1.execFile);
 const execAsync = (0, util_1.promisify)(child_process_1.exec);
@@ -621,7 +622,8 @@ class AntigravityService {
         }
         if (typeof tokenObj.refresh_token === 'string' && tokenObj.refresh_token) {
             try {
-                const refreshed = await (0, oauth_1.exchangeRefreshToken)(tokenObj.refresh_token);
+                const clientKey = tokenObj.unified === true ? 'unified' : tokenObj.oauth_client_key;
+                const refreshed = await (0, oauth_1.exchangeRefreshToken)(tokenObj.refresh_token, clientKey);
                 if (refreshed.accessToken) {
                     return refreshed.accessToken;
                 }
@@ -1016,15 +1018,7 @@ class AntigravityService {
             return this.accountSummariesCache ? this.accountSummariesCache.list : [];
         }
     }
-    /**
-     * 纯原生无依赖账号切换：
-     * 即使系统未安装 agy-switch.exe 或 CLI 报错，插件也能独立完成全流程切换。
-     * 1. 检索目标账号（按 id 或 email）
-     * 2. 更新 ~/.antigravity_tools/accounts.json 中的 current_account_id 与 last_used
-     * 3. 更新 ~/.antigravity_tools/accounts/<id>.json 中的 last_used
-     * 4. 直写 ~/.gemini/jetski-standalone-oauth-token 凭据文件（供核心后台进程读取）
-     */
-    async switchAccountNatively(accountIdOrEmail) {
+    resolveAccountDetail(accountIdOrEmail) {
         const toolsDir = (0, utils_1.getAntigravityToolsDir)();
         const accountsJsonPath = path.join(toolsDir, 'accounts.json');
         if (!fs.existsSync(accountsJsonPath)) {
@@ -1047,6 +1041,65 @@ class AntigravityService {
         if (!token || !token.refresh_token) {
             throw new Error(`账号 ${target.email} 凭据不完整（缺少 refresh_token）`);
         }
+        return { toolsDir, accountsJsonPath, indexData, accounts, target, detailPath, detail };
+    }
+    async ensureFreshTokenForSwitch(detailPath, detail) {
+        const token = detail?.token;
+        if (!token || typeof token.refresh_token !== 'string' || !token.refresh_token.trim()) {
+            return;
+        }
+        const nowSec = Math.floor(Date.now() / 1000);
+        const hasAccess = typeof token.access_token === 'string' && token.access_token.trim().length > 0;
+        const expiry = typeof token.expiry_timestamp === 'number' ? token.expiry_timestamp : 0;
+        if (hasAccess && expiry > nowSec + 60) {
+            return;
+        }
+        try {
+            const clientKey = token.unified === true ? 'unified' : token.oauth_client_key;
+            const refreshed = await Promise.race([
+                (0, oauth_1.exchangeRefreshToken)(token.refresh_token, clientKey),
+                new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
+            ]);
+            if (refreshed && refreshed.accessToken) {
+                token.access_token = refreshed.accessToken;
+                token.expiry_timestamp = nowSec + (refreshed.expiresIn ?? 3599);
+                if (refreshed.idToken) {
+                    token.id_token = refreshed.idToken;
+                }
+                if (refreshed.oauthClientKey && !token.oauth_client_key) {
+                    token.oauth_client_key = refreshed.oauthClientKey;
+                }
+                this.writeAccountDetailSafe(detailPath, detail);
+            }
+        }
+        catch {
+            // 联网刷新失败时继续使用现有凭据，交由核心进程重试刷新
+        }
+    }
+    /**
+     * 将指定账号的 OAuth 凭据同步到新版 Antigravity / agy.exe 实际读取的凭据槽位
+     *（gemini:antigravity-unified、gemini:antigravity、antigravity-unified-session、jetski/cli token 与 app_storage.json）。
+     */
+    async syncRuntimeCredentialsForAccount(accountIdOrEmail) {
+        try {
+            const { target, detailPath, detail } = this.resolveAccountDetail(accountIdOrEmail);
+            await this.ensureFreshTokenForSwitch(detailPath, detail);
+            return await (0, credentialSync_1.syncRuntimeCredentials)(target.email || detail.email, detail.token);
+        }
+        catch {
+            return null;
+        }
+    }
+    /**
+     * 纯原生无依赖账号切换：
+     * 即使系统未安装 agy-switch.exe 或 CLI 报错，插件也能独立完成全流程切换。
+     * 1. 检索目标账号（按 id 或 email）
+     * 2. 更新 ~/.antigravity_tools/accounts.json 中的 current_account_id 与 last_used
+     * 3. 更新 ~/.antigravity_tools/accounts/<id>.json 中的 last_used
+     * 4. 同步写入系统凭据库（gemini:antigravity-unified 与 gemini:antigravity）、会话标志及独立凭据文件
+     */
+    async switchAccountNatively(accountIdOrEmail) {
+        const { accountsJsonPath, indexData, accounts, target, detailPath, detail } = this.resolveAccountDetail(accountIdOrEmail);
         const nowSec = Math.floor(Date.now() / 1000);
         // 1. 更新 accounts.json（保持 last_used 为整数时间戳，防止 agy-switch 反序列化失败）
         indexData.current_account_id = target.id;
@@ -1057,37 +1110,16 @@ class AntigravityService {
         }
         fs.writeFileSync(accountsJsonPath, JSON.stringify(indexData, null, 2), 'utf-8');
         this.lastKnownAccountId = target.id;
-        // 2. 更新 detail 文件中的 last_used
+        // 2. 更新 detail 文件中的 last_used，并在必要时刷新即将过期的 access_token
         detail.last_used = nowSec;
-        fs.writeFileSync(detailPath, JSON.stringify(detail, null, 2), 'utf-8');
-        // 3. 写入 ~/.gemini/jetski-standalone-oauth-token 凭据
-        const geminiDir = path.join(os.homedir(), '.gemini');
-        if (!fs.existsSync(geminiDir)) {
-            fs.mkdirSync(geminiDir, { recursive: true });
+        this.writeAccountDetailSafe(detailPath, detail);
+        await this.ensureFreshTokenForSwitch(detailPath, detail);
+        // 3. 同步写入统一槽位 / 传统槽位系统凭据与会话文件
+        const syncResult = await (0, credentialSync_1.syncRuntimeCredentials)(target.email || detail.email, detail.token);
+        if (!syncResult.systemCredentialsUpdated && syncResult.systemCredentialError) {
+            throw new Error(`写入系统凭据库失败: ${syncResult.systemCredentialError}`);
         }
-        const jetskiTokenPath = path.join(geminiDir, 'jetski-standalone-oauth-token');
-        let expiryIso = '';
-        if (typeof token.expiry_timestamp === 'number') {
-            expiryIso = new Date(token.expiry_timestamp * 1000).toISOString();
-        }
-        else if (typeof token.expires_in === 'number') {
-            expiryIso = new Date(Date.now() + token.expires_in * 1000).toISOString();
-        }
-        else {
-            expiryIso = new Date(Date.now() + 3600 * 1000).toISOString();
-        }
-        const jetskiPayload = {
-            token: {
-                access_token: token.access_token || '',
-                token_type: token.token_type || 'Bearer',
-                refresh_token: token.refresh_token,
-                expiry: expiryIso,
-            },
-            auth_method: 'consumer',
-            id_token: token.id_token || '',
-        };
-        fs.writeFileSync(jetskiTokenPath, JSON.stringify(jetskiPayload, null, 2), 'utf-8');
-        return { success: true, accountId: target.id, email: target.email };
+        return { success: true, accountId: target.id, email: target.email, syncResult };
     }
     async switchAccount(accountIdOrEmail) {
         const executable = this.getAgySwitchExecutable();
@@ -1108,9 +1140,16 @@ class AntigravityService {
                     console.warn('agy-switch CLI 执行切换失败，自动降级为插件原生独立切换:', cliErr);
                 }
             }
-            // 2. 若未安装 agy-switch 或 CLI 执行失败，直接使用插件原生独立切换
+            // 2. 若未安装 agy-switch 或 CLI 执行失败，直接使用插件原生独立切换；
+            //    若 CLI 成功，也补齐新版 antigravity-unified 凭据与会话状态，避免新版本 agy.exe 仍读旧账号。
             if (!cliSwitched) {
                 await this.switchAccountNatively(accountIdOrEmail);
+            }
+            else {
+                const syncRes = await this.syncRuntimeCredentialsForAccount(accountIdOrEmail);
+                if (syncRes && !syncRes.systemCredentialsUpdated && syncRes.systemCredentialError) {
+                    throw new Error(`同步系统凭据库失败: ${syncRes.systemCredentialError}`);
+                }
             }
             const toolsDir = (0, utils_1.getAntigravityToolsDir)();
             const accountsJsonPath = path.join(toolsDir, 'accounts.json');
@@ -1233,7 +1272,7 @@ class AntigravityService {
             };
         }
     }
-    async importAccount(email, refreshToken, accessToken, idToken, name) {
+    async importAccount(email, refreshToken, accessToken, idToken, name, oauthClientKey = 'antigravity_enterprise') {
         const toolsDir = (0, utils_1.getAntigravityToolsDir)();
         const accountsJsonPath = path.join(toolsDir, 'accounts.json');
         const accountsDir = path.join(toolsDir, 'accounts');
@@ -1247,6 +1286,7 @@ class AntigravityService {
         const id = crypto.randomUUID();
         const now = Math.floor(Date.now() / 1000);
         const finalName = name || email.trim().split('@')[0];
+        const resolvedClientKey = oauthClientKey || 'antigravity_enterprise';
         const accountDetail = {
             id,
             email: email.trim(),
@@ -1259,7 +1299,8 @@ class AntigravityService {
                 token_type: 'Bearer',
                 email: email.trim(),
                 project_id: 'aicode-consumers',
-                oauth_client_key: 'antigravity_enterprise',
+                oauth_client_key: resolvedClientKey,
+                ...(resolvedClientKey === 'unified' ? { unified: true } : {}),
                 is_gcp_tos: false,
                 id_token: idToken || '',
             },

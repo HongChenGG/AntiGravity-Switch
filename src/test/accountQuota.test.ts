@@ -41,6 +41,15 @@ import {
   resolveHubEndpointFromCmdLine,
   scanLiveHubDaemonFiles,
 } from '../hubClient';
+import {
+  buildLegacyStoredTokenPayload,
+  buildUnifiedStoredTokenPayload,
+  CredentialWriteEntry,
+  LEGACY_CREDENTIAL_TARGET,
+  MAX_WIN32_CREDENTIAL_BLOB_BYTES,
+  syncRuntimeCredentials,
+  UNIFIED_CREDENTIAL_TARGET,
+} from '../credentialSync';
 import { AccountInfo, QuotaGroup } from '../types';
 
 type TestCase = {
@@ -2224,6 +2233,159 @@ test('12.4 queryAgyHubRpc & resolveCloudCodeUserAgent send expected headers & mo
     assert.strictEqual(groups[0].buckets[0].remaining_fraction, 0.94);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+// ============================================================================
+// 13. credentialSync (Antigravity 2.39+ / agy.exe 1.5.27 unified slot sync)
+// ============================================================================
+
+test('13.1 buildUnifiedStoredTokenPayload & buildLegacyStoredTokenPayload respect unified flag and Win32 blob limit', () => {
+  const legacyPayload = buildUnifiedStoredTokenPayload(
+    'user1@gmail.com',
+    {
+      access_token: 'ya29.test',
+      refresh_token: '1//refresh-test',
+      expiry_timestamp: Math.floor(BASE_NOW_MS / 1000) + 3600,
+      oauth_client_key: 'antigravity_enterprise',
+      id_token: 'x'.repeat(2800),
+    },
+    { nowMs: BASE_NOW_MS, writerId: 'writer-123' }
+  );
+  assert.strictEqual(legacyPayload.unified, false);
+  assert.strictEqual(legacyPayload.auth_method, 'consumer');
+  assert.strictEqual(legacyPayload.id_token_email, 'user1@gmail.com');
+  assert.strictEqual(legacyPayload.writer_id, 'writer-123');
+  assert.strictEqual(legacyPayload.id_token, undefined);
+  assert.strictEqual(legacyPayload.token.refresh_token, '1//refresh-test');
+
+  const unifiedPayload = buildUnifiedStoredTokenPayload(
+    'user2@gmail.com',
+    {
+      access_token: 'ya29.uni',
+      refresh_token: '1//uni-refresh',
+      oauth_client_key: 'unified',
+    },
+    { nowMs: BASE_NOW_MS }
+  );
+  assert.strictEqual(unifiedPayload.unified, true);
+  assert.strictEqual(unifiedPayload.id_token_email, 'user2@gmail.com');
+
+  const oversizedLegacy = buildLegacyStoredTokenPayload(
+    'user1@gmail.com',
+    {
+      access_token: 'ya29.test',
+      refresh_token: '1//refresh-test',
+      id_token: 'x'.repeat(2600),
+    },
+    { nowMs: BASE_NOW_MS }
+  );
+  assert.strictEqual(oversizedLegacy.id_token, undefined);
+  assert.strictEqual(oversizedLegacy.id_token_email, 'user1@gmail.com');
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(oversizedLegacy), 'utf8') <= MAX_WIN32_CREDENTIAL_BLOB_BYTES
+  );
+});
+
+test('13.2 syncRuntimeCredentials removes unified flag for legacy token and updates both slots, files, and app_storage.json', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cred-sync-'));
+  try {
+    const geminiDir = path.join(tmpRoot, '.gemini');
+    const cliDir = path.join(geminiDir, 'antigravity-cli');
+    fs.mkdirSync(cliDir, { recursive: true });
+    const flagPath = path.join(geminiDir, 'antigravity-unified-session');
+    fs.writeFileSync(flagPath, '', 'utf-8');
+
+    const appStorageDir = path.join(tmpRoot, 'AppData', 'Antigravity');
+    fs.mkdirSync(appStorageDir, { recursive: true });
+    const appStoragePath = path.join(appStorageDir, 'app_storage.json');
+    fs.writeFileSync(
+      appStoragePath,
+      JSON.stringify({
+        'agy.onboarding.lastLoginUsername': 'old@gmail.com',
+        'agy.onboarding.lastLoginIsGcpTos': false,
+        keepComputerAwake: true,
+      }),
+      'utf-8'
+    );
+
+    const writtenEntries: CredentialWriteEntry[] = [];
+    const res = await syncRuntimeCredentials(
+      'target@gmail.com',
+      {
+        access_token: 'ya29.target',
+        refresh_token: '1//target-refresh',
+        expiry_timestamp: Math.floor(BASE_NOW_MS / 1000) + 3600,
+        oauth_client_key: 'antigravity_enterprise',
+        is_gcp_tos: true,
+      },
+      {
+        homeDir: tmpRoot,
+        platform: 'win32',
+        unifiedFlagPath: flagPath,
+        appStoragePath,
+        nowMs: BASE_NOW_MS,
+        writerId: 'test-writer',
+        credentialWriter: async (entries) => {
+          writtenEntries.push(...entries);
+        },
+      }
+    );
+
+    assert.strictEqual(res.unified, false);
+    assert.strictEqual(res.unifiedFlagUpdated, true);
+    assert.strictEqual(res.systemCredentialsUpdated, true);
+    assert.strictEqual(fs.existsSync(flagPath), false);
+
+    const unifiedEntry = writtenEntries.find((e) => e.targetName === UNIFIED_CREDENTIAL_TARGET);
+    const legacyEntry = writtenEntries.find((e) => e.targetName === LEGACY_CREDENTIAL_TARGET);
+    assert.ok(unifiedEntry);
+    assert.ok(legacyEntry);
+    const parsedUnified = JSON.parse(unifiedEntry!.secret);
+    assert.strictEqual(parsedUnified.unified, false);
+    assert.strictEqual(parsedUnified.id_token_email, 'target@gmail.com');
+    assert.strictEqual(parsedUnified.token.refresh_token, '1//target-refresh');
+
+    const jetskiFile = JSON.parse(
+      fs.readFileSync(path.join(geminiDir, 'jetski-standalone-oauth-token'), 'utf-8')
+    );
+    assert.strictEqual(jetskiFile.id_token_email, 'target@gmail.com');
+    const cliFile = JSON.parse(
+      fs.readFileSync(path.join(cliDir, 'antigravity-oauth-token'), 'utf-8')
+    );
+    assert.strictEqual(cliFile.token.refresh_token, '1//target-refresh');
+
+    const appStorage = JSON.parse(fs.readFileSync(appStoragePath, 'utf-8'));
+    assert.strictEqual(appStorage['agy.onboarding.lastLoginUsername'], 'target@gmail.com');
+    assert.strictEqual(appStorage['agy.onboarding.lastLoginIsGcpTos'], true);
+    assert.strictEqual(appStorage.keepComputerAwake, true);
+
+    // Unified token re-creates the unified flag file and sets unified=true
+    const res2 = await syncRuntimeCredentials(
+      'unified@gmail.com',
+      {
+        access_token: 'ya29.uni',
+        refresh_token: '1//uni-refresh',
+        oauth_client_key: 'unified',
+      },
+      {
+        homeDir: tmpRoot,
+        platform: 'win32',
+        unifiedFlagPath: flagPath,
+        appStoragePath,
+        nowMs: BASE_NOW_MS,
+        credentialWriter: async () => {
+          throw new Error('simulated failure');
+        },
+      }
+    );
+    assert.strictEqual(res2.unified, true);
+    assert.strictEqual(res2.unifiedFlagUpdated, true);
+    assert.strictEqual(res2.systemCredentialsUpdated, false);
+    assert.ok(res2.systemCredentialError?.includes('simulated failure'));
+    assert.strictEqual(fs.existsSync(flagPath), true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
 

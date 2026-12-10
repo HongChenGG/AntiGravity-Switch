@@ -421,7 +421,8 @@ export class CommandController {
               authRes.refreshToken,
               authRes.accessToken,
               authRes.idToken,
-              authRes.name
+              authRes.name,
+              authRes.oauthClientKey
             );
             if (res.success) {
               await this.refreshCallback();
@@ -498,7 +499,8 @@ export class CommandController {
             resolved.refreshToken,
             resolved.accessToken,
             resolved.idToken,
-            resolved.name
+            resolved.name,
+            resolved.oauthClientKey
           );
 
           if (res.success) {

@@ -1,24 +1,244 @@
+import * as fs from 'fs';
 import * as http from 'http';
 import * as https from 'https';
+import * as os from 'os';
+import * as path from 'path';
 import { URL, URLSearchParams } from 'url';
 import * as vscode from 'vscode';
 import { ModelQuota, QuotaGroup } from './types';
 import { normalizeCloudCodeQuotaSummary } from './accountQuota';
 import { DEFAULT_HUB_LS_VERSION, resolveCloudCodeUserAgent } from './hubClient';
-import { getProxyUrl } from './utils';
+import { getAntigravityToolsDir, getProxyUrl, resolveAgySwitchPath } from './utils';
 
 export { DEFAULT_HUB_LS_VERSION, resolveCloudCodeUserAgent };
 
-function decodeStr(b64: string): string {
-  return Buffer.from(b64, 'base64').toString('utf8');
+export interface OAuthClientPair {
+  key: 'antigravity_enterprise' | 'unified';
+  clientId: string;
+  clientSecret: string;
 }
 
-export const ANTIGRAVITY_CLIENT_ID = decodeStr(
-  'MTA3MTAwNjA2MDU5MS10bWhzc2luMmgyMWxjcmUyMzV2dG9sb2poNGc0MDNlcC5hcHBzLmdvb2dsZXVzZXJjb250ZW50LmNvbQ=='
-);
-export const ANTIGRAVITY_CLIENT_SECRET = decodeStr(
-  'R09DU1BYLUs1OEZXUjQ4NkxkTExKMW1MQjhzWEM0ejZxREFm'
-);
+interface LocalOAuthClientCache {
+  binaryFingerprint?: string;
+  verifiedPairs?: Partial<Record<'antigravity_enterprise' | 'unified', { clientId: string; clientSecret: string }>>;
+  candidateIds?: string[];
+  candidateSecrets?: string[];
+}
+
+const CLIENT_ID_REGEX = /[0-9]{10,15}-[a-z0-9]{20,45}\.apps\.googleusercontent\.com/g;
+const CLIENT_SECRET_REGEX = /GOCSPX-[A-Za-z0-9_-]{24,40}/g;
+
+let memoryOAuthCache: LocalOAuthClientCache | null = null;
+
+function getOAuthCacheFilePath(): string {
+  return path.join(getAntigravityToolsDir(), 'oauth_clients.json');
+}
+
+function readDiskOAuthCache(): LocalOAuthClientCache {
+  if (memoryOAuthCache) {
+    return memoryOAuthCache;
+  }
+  const cachePath = getOAuthCacheFilePath();
+  try {
+    if (fs.existsSync(cachePath)) {
+      const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf-8'));
+      if (parsed && typeof parsed === 'object') {
+        memoryOAuthCache = parsed;
+        return parsed;
+      }
+    }
+  } catch {}
+  return {};
+}
+
+function saveDiskOAuthCache(cache: LocalOAuthClientCache): void {
+  memoryOAuthCache = cache;
+  const cachePath = getOAuthCacheFilePath();
+  try {
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    fs.writeFileSync(cachePath, JSON.stringify(cache, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  } catch {}
+}
+
+function getLocalBinaryCandidates(): string[] {
+  const home = os.homedir();
+  const list: string[] = [];
+  const switchExe = resolveAgySwitchPath();
+  if (switchExe) {
+    list.push(switchExe);
+  }
+  if (process.platform === 'win32') {
+    list.push(path.join(home, '.gemini', 'bin', 'agy.exe'));
+    const localApp = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    list.push(path.join(localApp, 'Programs', 'antigravity', 'resources', 'bin', 'language_server.exe'));
+  } else if (process.platform === 'darwin') {
+    list.push(path.join(home, '.gemini', 'bin', 'agy'));
+    list.push('/Applications/Antigravity.app/Contents/Resources/bin/language_server');
+    list.push(path.join(home, 'Applications', 'Antigravity.app', 'Contents/Resources/bin/language_server'));
+  } else {
+    list.push(path.join(home, '.gemini', 'bin', 'agy'));
+    list.push('/usr/share/antigravity/resources/bin/language_server');
+    list.push(path.join(home, '.local', 'share', 'antigravity', 'resources', 'bin', 'language_server'));
+  }
+  return list.filter((p) => {
+    try {
+      return Boolean(p) && fs.existsSync(p);
+    } catch {
+      return false;
+    }
+  });
+}
+
+function scanBinaryOAuthStrings(filePath: string): { ids: string[]; secrets: string[] } {
+  try {
+    const text = fs.readFileSync(filePath).toString('latin1');
+    const ids = [...new Set(text.match(CLIENT_ID_REGEX) || [])];
+    const secrets = [...new Set(text.match(CLIENT_SECRET_REGEX) || [])];
+    return { ids, secrets };
+  } catch {
+    return { ids: [], secrets: [] };
+  }
+}
+
+function ensureLocalOAuthDiscovery(): LocalOAuthClientCache {
+  const existing = readDiskOAuthCache();
+  const binaries = getLocalBinaryCandidates();
+  const fingerprint = binaries
+    .map((p) => {
+      try {
+        const st = fs.statSync(p);
+        return `${p}:${Math.floor(st.mtimeMs)}:${st.size}`;
+      } catch {
+        return p;
+      }
+    })
+    .join('|');
+
+  if (
+    existing.binaryFingerprint === fingerprint &&
+    Array.isArray(existing.candidateIds) &&
+    existing.candidateIds.length > 0 &&
+    Array.isArray(existing.candidateSecrets) &&
+    existing.candidateSecrets.length > 0
+  ) {
+    return existing;
+  }
+
+  const verifiedPairs = { ...(existing.verifiedPairs || {}) };
+  const allIds: string[] = [];
+  const allSecrets: string[] = [];
+  const switchExe = resolveAgySwitchPath();
+
+  for (const binPath of binaries) {
+    const { ids, secrets } = scanBinaryOAuthStrings(binPath);
+    if (switchExe && binPath === switchExe && ids.length === 1 && secrets.length === 1) {
+      verifiedPairs.antigravity_enterprise = {
+        clientId: ids[0],
+        clientSecret: secrets[0],
+      };
+    }
+    for (const id of ids) {
+      if (!allIds.includes(id)) allIds.push(id);
+    }
+    for (const sec of secrets) {
+      if (!allSecrets.includes(sec)) allSecrets.push(sec);
+    }
+  }
+
+  const nextCache: LocalOAuthClientCache = {
+    binaryFingerprint: fingerprint,
+    verifiedPairs,
+    candidateIds: allIds,
+    candidateSecrets: allSecrets,
+  };
+  if (allIds.length > 0 && allSecrets.length > 0) {
+    saveDiskOAuthCache(nextCache);
+  }
+  return nextCache;
+}
+
+function recordVerifiedOAuthPair(
+  key: 'antigravity_enterprise' | 'unified',
+  clientId: string,
+  clientSecret: string
+): void {
+  const cache = readDiskOAuthCache();
+  const prev = cache.verifiedPairs?.[key];
+  if (prev && prev.clientId === clientId && prev.clientSecret === clientSecret) {
+    return;
+  }
+  saveDiskOAuthCache({
+    ...cache,
+    verifiedPairs: {
+      ...(cache.verifiedPairs || {}),
+      [key]: { clientId, clientSecret },
+    },
+  });
+}
+
+export function resolveOAuthClientCandidates(preferredKey?: string): OAuthClientPair[] {
+  const wantUnifiedFirst = preferredKey === 'unified';
+  const result: OAuthClientPair[] = [];
+  const seen = new Set<string>();
+  const pushPair = (key: 'antigravity_enterprise' | 'unified', clientId?: string, clientSecret?: string) => {
+    const id = (clientId || '').trim();
+    const sec = (clientSecret || '').trim();
+    if (!id || !sec) return;
+    const dedup = `${id}::${sec}`;
+    if (seen.has(dedup)) return;
+    seen.add(dedup);
+    result.push({ key, clientId: id, clientSecret: sec });
+  };
+
+  const envLegacyId = process.env.ANTIGRAVITY_OAUTH_CLIENT_ID;
+  const envLegacySecret = process.env.ANTIGRAVITY_OAUTH_CLIENT_SECRET;
+  const envUnifiedId = process.env.ANTIGRAVITY_UNIFIED_CLIENT_ID;
+  const envUnifiedSecret = process.env.ANTIGRAVITY_UNIFIED_CLIENT_SECRET;
+
+  const cache = ensureLocalOAuthDiscovery();
+  const legacyVerified = cache.verifiedPairs?.antigravity_enterprise;
+  const unifiedVerified = cache.verifiedPairs?.unified;
+
+  if (wantUnifiedFirst) {
+    pushPair('unified', envUnifiedId, envUnifiedSecret);
+    pushPair('unified', unifiedVerified?.clientId, unifiedVerified?.clientSecret);
+  } else {
+    pushPair('antigravity_enterprise', envLegacyId, envLegacySecret);
+    pushPair('antigravity_enterprise', legacyVerified?.clientId, legacyVerified?.clientSecret);
+    pushPair('unified', envUnifiedId, envUnifiedSecret);
+    pushPair('unified', unifiedVerified?.clientId, unifiedVerified?.clientSecret);
+  }
+
+  const ids = cache.candidateIds || [];
+  const secrets = cache.candidateSecrets || [];
+  const knownLegacyId = envLegacyId || legacyVerified?.clientId;
+  const inferKey = (id: string): 'antigravity_enterprise' | 'unified' => {
+    if (knownLegacyId) {
+      return id === knownLegacyId ? 'antigravity_enterprise' : 'unified';
+    }
+    return wantUnifiedFirst ? 'unified' : 'antigravity_enterprise';
+  };
+
+  // 同下标优先配对，再补充交叉候选，确保首次即可自动命中并写入本地缓存
+  const maxLen = Math.max(ids.length, secrets.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (ids[i] && secrets[i]) {
+      if (wantUnifiedFirst && knownLegacyId && ids[i] === knownLegacyId) continue;
+      pushPair(inferKey(ids[i]), ids[i], secrets[i]);
+    }
+  }
+  if (wantUnifiedFirst) {
+    pushPair('antigravity_enterprise', envLegacyId, envLegacySecret);
+    pushPair('antigravity_enterprise', legacyVerified?.clientId, legacyVerified?.clientSecret);
+  }
+  for (const id of ids) {
+    for (const sec of secrets) {
+      pushPair(inferKey(id), id, sec);
+    }
+  }
+
+  return result;
+}
 
 export interface OAuthAccountResult {
   email: string;
@@ -26,6 +246,7 @@ export interface OAuthAccountResult {
   accessToken?: string;
   idToken?: string;
   name?: string;
+  oauthClientKey?: string;
 }
 
 export function requestGoogleApi(
@@ -286,25 +507,70 @@ export async function retrieveUserQuotaSummaryOnline(
   return result ?? [];
 }
 
-export async function exchangeRefreshToken(
-  refreshToken: string
-): Promise<{ email: string; accessToken: string; idToken?: string; name?: string }> {
+async function requestTokenRefreshWithClient(
+  refreshToken: string,
+  clientId: string,
+  clientSecret: string
+): Promise<{ status: number; data: any }> {
   const params = new URLSearchParams({
-    client_id: ANTIGRAVITY_CLIENT_ID,
-    client_secret: ANTIGRAVITY_CLIENT_SECRET,
+    client_id: clientId,
+    client_secret: clientSecret,
     refresh_token: refreshToken.trim(),
     grant_type: 'refresh_token',
   }).toString();
+  return requestGoogleApi('https://oauth2.googleapis.com/token', params);
+}
 
-  const tokenRes = await requestGoogleApi('https://oauth2.googleapis.com/token', params);
-  if (tokenRes.status !== 200 || !tokenRes.data.access_token) {
+export async function exchangeRefreshToken(
+  refreshToken: string,
+  oauthClientKey?: string
+): Promise<{
+  email: string;
+  accessToken: string;
+  idToken?: string;
+  name?: string;
+  expiresIn?: number;
+  oauthClientKey?: string;
+}> {
+  const candidates = resolveOAuthClientCandidates(oauthClientKey);
+  if (candidates.length === 0) {
+    throw new Error('未在本地检测到 Antigravity / agy.exe 客户端配置，无法刷新 OAuth 凭据。');
+  }
+
+  let tokenRes: { status: number; data: any } | null = null;
+  let matchedKey: 'antigravity_enterprise' | 'unified' =
+    oauthClientKey === 'unified' ? 'unified' : 'antigravity_enterprise';
+
+  for (const candidate of candidates) {
+    const res = await requestTokenRefreshWithClient(
+      refreshToken,
+      candidate.clientId,
+      candidate.clientSecret
+    );
+    tokenRes = res;
+    if (res.status === 200 && res.data?.access_token) {
+      matchedKey = candidate.key;
+      recordVerifiedOAuthPair(candidate.key, candidate.clientId, candidate.clientSecret);
+      break;
+    }
+    const errCode = res.data?.error;
+    if (errCode !== 'unauthorized_client' && errCode !== 'invalid_client') {
+      break;
+    }
+  }
+
+  if (!tokenRes || tokenRes.status !== 200 || !tokenRes.data?.access_token) {
     throw new Error(
-      `Google 校验 Refresh Token 失败: ${tokenRes.data?.error_description || JSON.stringify(tokenRes.data)}`
+      `Google 校验 Refresh Token 失败: ${tokenRes?.data?.error_description || JSON.stringify(tokenRes?.data)}`
     );
   }
 
   const accToken = tokenRes.data.access_token;
   const idToken = tokenRes.data.id_token || '';
+  const expiresIn =
+    typeof tokenRes.data.expires_in === 'number' && Number.isFinite(tokenRes.data.expires_in)
+      ? tokenRes.data.expires_in
+      : undefined;
 
   let email = '';
   let name = '';
@@ -333,6 +599,8 @@ export async function exchangeRefreshToken(
     accessToken: accToken,
     idToken,
     name,
+    expiresIn,
+    oauthClientKey: matchedKey,
   };
 }
 
@@ -371,12 +639,19 @@ export async function resolveTokenInfo(rawInput: string): Promise<OAuthAccountRe
         } catch {}
       }
 
+      const rawClientKey =
+        parsed.unified === true || tokenObj.unified === true
+          ? 'unified'
+          : tokenObj.oauth_client_key || parsed.oauth_client_key || undefined;
+
       if (refreshToken) {
+        let resolvedClientKey = rawClientKey;
         if (!email) {
           try {
-            const resolved = await exchangeRefreshToken(refreshToken);
+            const resolved = await exchangeRefreshToken(refreshToken, rawClientKey);
             email = resolved.email || email;
             name = resolved.name || name;
+            resolvedClientKey = resolved.oauthClientKey || resolvedClientKey;
           } catch {}
         }
         return {
@@ -385,6 +660,7 @@ export async function resolveTokenInfo(rawInput: string): Promise<OAuthAccountRe
           accessToken,
           idToken,
           name: name || (email ? email.split('@')[0] : 'User'),
+          ...(resolvedClientKey ? { oauthClientKey: resolvedClientKey } : {}),
         };
       }
 
@@ -408,6 +684,7 @@ export async function resolveTokenInfo(rawInput: string): Promise<OAuthAccountRe
         accessToken: resolved.accessToken,
         idToken: resolved.idToken,
         name: resolved.name || (resolved.email ? resolved.email.split('@')[0] : 'User'),
+        ...(resolved.oauthClientKey ? { oauthClientKey: resolved.oauthClientKey } : {}),
       };
     } catch (e: any) {
       console.warn('Google online resolution warning:', e);
@@ -458,6 +735,16 @@ function respondPage(
 
 export function loginWithGoogleBrowser(): Promise<OAuthAccountResult> {
   return new Promise((resolve, reject) => {
+    const candidates = resolveOAuthClientCandidates('antigravity_enterprise');
+    if (candidates.length === 0) {
+      reject(new Error('未在本地检测到 Antigravity / agy.exe 客户端配置，无法发起浏览器 OAuth 登录。'));
+      return;
+    }
+    const authClientId = candidates[0].clientId;
+    const matchingSecrets = candidates
+      .filter((c) => c.clientId === authClientId)
+      .map((c) => c.clientSecret);
+
     let resolved = false;
     let server: http.Server;
 
@@ -490,20 +777,35 @@ export function loginWithGoogleBrowser(): Promise<OAuthAccountResult> {
             // 先完成 Token 交换，再回复浏览器——避免交换失败时页面却显示"授权成功"
             try {
               const redirectUri = `http://127.0.0.1:${currentPort}/oauth-callback`;
-              const params = new URLSearchParams({
-                client_id: ANTIGRAVITY_CLIENT_ID,
-                client_secret: ANTIGRAVITY_CLIENT_SECRET,
-                code,
-                grant_type: 'authorization_code',
-                redirect_uri: redirectUri,
-              }).toString();
+              let tokenRes: { status: number; data: any } | null = null;
+              for (const clientSecret of matchingSecrets) {
+                const params = new URLSearchParams({
+                  client_id: authClientId,
+                  client_secret: clientSecret,
+                  code,
+                  grant_type: 'authorization_code',
+                  redirect_uri: redirectUri,
+                }).toString();
 
-              const tokenRes = await requestGoogleApi(
-                'https://oauth2.googleapis.com/token',
-                params
-              );
-              if (tokenRes.status !== 200 || !tokenRes.data.refresh_token) {
-                const errMsg = `换取 Token 失败: ${JSON.stringify(tokenRes.data).slice(0, 300)}`;
+                const attempt = await requestGoogleApi(
+                  'https://oauth2.googleapis.com/token',
+                  params
+                );
+                tokenRes = attempt;
+                if (attempt.status === 200 && attempt.data?.refresh_token) {
+                  recordVerifiedOAuthPair('antigravity_enterprise', authClientId, clientSecret);
+                  break;
+                }
+                if (
+                  attempt.data?.error !== 'unauthorized_client' &&
+                  attempt.data?.error !== 'invalid_client'
+                ) {
+                  break;
+                }
+              }
+
+              if (!tokenRes || tokenRes.status !== 200 || !tokenRes.data?.refresh_token) {
+                const errMsg = `换取 Token 失败: ${JSON.stringify(tokenRes?.data).slice(0, 300)}`;
                 respondPage(res, 200, '❌', '授权失败', errMsg);
                 reject(new Error(errMsg));
                 return;
@@ -579,7 +881,7 @@ export function loginWithGoogleBrowser(): Promise<OAuthAccountResult> {
       const authUrl =
         `https://accounts.google.com/o/oauth2/v2/auth?` +
         new URLSearchParams({
-          client_id: ANTIGRAVITY_CLIENT_ID,
+          client_id: authClientId,
           response_type: 'code',
           access_type: 'offline',
           prompt: 'consent',

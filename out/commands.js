@@ -361,7 +361,7 @@ class CommandController {
             }, async () => {
                 try {
                     const authRes = await (0, oauth_1.loginWithGoogleBrowser)();
-                    const res = await this.service.importAccount(authRes.email, authRes.refreshToken, authRes.accessToken, authRes.idToken, authRes.name);
+                    const res = await this.service.importAccount(authRes.email, authRes.refreshToken, authRes.accessToken, authRes.idToken, authRes.name, authRes.oauthClientKey);
                     if (res.success) {
                         await this.refreshCallback();
                         const action = await vscode.window.showInformationMessage(`🎉 账号 ${authRes.email} 授权成功！是否立即切换使用？`, '立即切换', '稍后切换');
@@ -420,7 +420,7 @@ class CommandController {
                     if (!finalEmail)
                         return;
                 }
-                const res = await this.service.importAccount(finalEmail.trim(), resolved.refreshToken, resolved.accessToken, resolved.idToken, resolved.name);
+                const res = await this.service.importAccount(finalEmail.trim(), resolved.refreshToken, resolved.accessToken, resolved.idToken, resolved.name, resolved.oauthClientKey);
                 if (res.success) {
                     await this.refreshCallback();
                     const action = await vscode.window.showInformationMessage(`🎉 账号 ${finalEmail} 导入成功！是否立即切换使用？`, '立即切换', '稍后切换');

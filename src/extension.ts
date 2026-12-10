@@ -82,6 +82,11 @@ export function activate(context: vscode.ExtensionContext) {
 
   // Auto-detect external account switches!
   service.onAccountSwitched(async (newId, email) => {
+    try {
+      await service.syncRuntimeCredentialsForAccount(newId);
+    } catch (err) {
+      console.warn('External switch credential sync warning:', err);
+    }
     await refresh();
     const config = vscode.workspace.getConfiguration('antigravityStatus');
     const autoReload = config.get<boolean>('autoReloadOnSwitch', true);
