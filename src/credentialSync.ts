@@ -25,6 +25,17 @@ export interface SyncTokenInput {
   unified?: boolean;
   is_gcp_tos?: boolean;
   auth_method?: string;
+  /**
+   * Antigravity 2.41.3+ / agy 1.6.0:
+   * personal consumer tokens issued before the `aicode` scope existed are
+   * still usable through the CCPA fallback, BUT only after this one-shot
+   * sign-out marker is present in the stored credential. Without it the core
+   * runs "Signing out personal consumer user whose token lacks aicode",
+   * clears the newly written token (has_token=false), and drops the user on
+   * the welcome screen. Persisting a non-zero timestamp here makes the core
+   * keep the token and route AICode traffic to CCPA instead.
+   */
+  aicode_scope_sign_out_attempted_at?: number;
 }
 
 export interface CredentialWriteEntry {
@@ -104,10 +115,16 @@ export function buildUnifiedStoredTokenPayload(
   const nowMs = options?.nowMs ?? Date.now();
   const cleanEmail = String(email || token.email || '').trim();
   const expiryIso = resolveTokenExpiryIso(token, nowMs);
+  const aicodeSignOutMarker =
+    Number.isFinite(token.aicode_scope_sign_out_attempted_at) &&
+    Number(token.aicode_scope_sign_out_attempted_at) > 0
+      ? Math.floor(Number(token.aicode_scope_sign_out_attempted_at))
+      : Math.floor(nowMs / 1000);
   const payload: Record<string, any> = {
     writer_id: options?.writerId || createWriterId(),
     auth_method: token.auth_method || 'consumer',
     unified: isUnifiedToken(token),
+    aicode_scope_sign_out_attempted_at: aicodeSignOutMarker,
     token: {
       access_token: token.access_token || '',
       token_type: token.token_type || 'Bearer',
@@ -130,7 +147,15 @@ export function buildLegacyStoredTokenPayload(
   const maxBytes = options?.maxBytes ?? MAX_WIN32_CREDENTIAL_BLOB_BYTES;
   const cleanEmail = String(email || token.email || '').trim();
   const expiryIso = resolveTokenExpiryIso(token, nowMs);
+  const aicodeSignOutMarker =
+    Number.isFinite(token.aicode_scope_sign_out_attempted_at) &&
+    Number(token.aicode_scope_sign_out_attempted_at) > 0
+      ? Math.floor(Number(token.aicode_scope_sign_out_attempted_at))
+      : Math.floor(nowMs / 1000);
   const payload: Record<string, any> = {
+    // See SyncTokenInput: marks the missing-aicode sign-out as already
+    // attempted so 2.41.3+ keeps the token and uses its CCPA fallback.
+    aicode_scope_sign_out_attempted_at: aicodeSignOutMarker,
     token: {
       access_token: token.access_token || '',
       token_type: token.token_type || 'Bearer',

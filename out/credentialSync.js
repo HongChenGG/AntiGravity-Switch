@@ -90,10 +90,15 @@ function buildUnifiedStoredTokenPayload(email, token, options) {
     const nowMs = options?.nowMs ?? Date.now();
     const cleanEmail = String(email || token.email || '').trim();
     const expiryIso = resolveTokenExpiryIso(token, nowMs);
+    const aicodeSignOutMarker = Number.isFinite(token.aicode_scope_sign_out_attempted_at) &&
+        Number(token.aicode_scope_sign_out_attempted_at) > 0
+        ? Math.floor(Number(token.aicode_scope_sign_out_attempted_at))
+        : Math.floor(nowMs / 1000);
     const payload = {
         writer_id: options?.writerId || createWriterId(),
         auth_method: token.auth_method || 'consumer',
         unified: isUnifiedToken(token),
+        aicode_scope_sign_out_attempted_at: aicodeSignOutMarker,
         token: {
             access_token: token.access_token || '',
             token_type: token.token_type || 'Bearer',
@@ -111,7 +116,14 @@ function buildLegacyStoredTokenPayload(email, token, options) {
     const maxBytes = options?.maxBytes ?? exports.MAX_WIN32_CREDENTIAL_BLOB_BYTES;
     const cleanEmail = String(email || token.email || '').trim();
     const expiryIso = resolveTokenExpiryIso(token, nowMs);
+    const aicodeSignOutMarker = Number.isFinite(token.aicode_scope_sign_out_attempted_at) &&
+        Number(token.aicode_scope_sign_out_attempted_at) > 0
+        ? Math.floor(Number(token.aicode_scope_sign_out_attempted_at))
+        : Math.floor(nowMs / 1000);
     const payload = {
+        // See SyncTokenInput: marks the missing-aicode sign-out as already
+        // attempted so 2.41.3+ keeps the token and uses its CCPA fallback.
+        aicode_scope_sign_out_attempted_at: aicodeSignOutMarker,
         token: {
             access_token: token.access_token || '',
             token_type: token.token_type || 'Bearer',

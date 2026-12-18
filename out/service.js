@@ -1043,26 +1043,27 @@ class AntigravityService {
         }
         return { toolsDir, accountsJsonPath, indexData, accounts, target, detailPath, detail };
     }
-    async ensureFreshTokenForSwitch(detailPath, detail) {
+    async ensureFreshTokenForSwitch(detailPath, detail, forceRefresh = false) {
         const token = detail?.token;
         if (!token || typeof token.refresh_token !== 'string' || !token.refresh_token.trim()) {
-            return;
+            return false;
         }
         const nowSec = Math.floor(Date.now() / 1000);
         const hasAccess = typeof token.access_token === 'string' && token.access_token.trim().length > 0;
         const expiry = typeof token.expiry_timestamp === 'number' ? token.expiry_timestamp : 0;
-        if (hasAccess && expiry > nowSec + 60) {
-            return;
+        if (!forceRefresh && hasAccess && expiry > nowSec + 60) {
+            return false;
         }
         try {
             const clientKey = token.unified === true ? 'unified' : token.oauth_client_key;
             const refreshed = await Promise.race([
                 (0, oauth_1.exchangeRefreshToken)(token.refresh_token, clientKey),
-                new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
+                new Promise((resolve) => setTimeout(() => resolve(null), 8000)),
             ]);
             if (refreshed && refreshed.accessToken) {
                 token.access_token = refreshed.accessToken;
                 token.expiry_timestamp = nowSec + (refreshed.expiresIn ?? 3599);
+                token.expires_in = refreshed.expiresIn ?? token.expires_in ?? 3599;
                 if (refreshed.idToken) {
                     token.id_token = refreshed.idToken;
                 }
@@ -1070,11 +1071,13 @@ class AntigravityService {
                     token.oauth_client_key = refreshed.oauthClientKey;
                 }
                 this.writeAccountDetailSafe(detailPath, detail);
+                return true;
             }
         }
         catch {
-            // 联网刷新失败时继续使用现有凭据，交由核心进程重试刷新
+            // 调用方会通过 tokeninfo 的失败原因继续判断
         }
+        return false;
     }
     /**
      * 将指定账号的 OAuth 凭据同步到新版 Antigravity / agy.exe 实际读取的凭据槽位
@@ -1329,6 +1332,11 @@ class AntigravityService {
                     fs.unlinkSync(path.join(accountsDir, `${oldId}.json`));
                 }
                 catch { }
+            }
+            // 重新授权同一邮箱会生成新的 UUID；如果它原本是当前账号，索引也必须
+            // 跟着换 ID，否则 current_account_id 会继续指向已删除的旧详情文件。
+            if (oldId && accountsData.current_account_id === oldId) {
+                accountsData.current_account_id = id;
             }
             accountsData.accounts[existingIndex].id = id;
             accountsData.accounts[existingIndex].name = finalName;

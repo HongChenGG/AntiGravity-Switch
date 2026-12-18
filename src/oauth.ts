@@ -26,7 +26,85 @@ interface LocalOAuthClientCache {
 }
 
 const CLIENT_ID_REGEX = /[0-9]{10,15}-[a-z0-9]{20,45}\.apps\.googleusercontent\.com/g;
-const CLIENT_SECRET_REGEX = /GOCSPX-[A-Za-z0-9_-]{24,40}/g;
+// Google client secrets in Antigravity binaries are "GOCSPX-" + 28 chars.
+// Do not use a greedy upper bound here: Go string tables concatenate adjacent
+// strings, so {24,40} consumes bytes from the next string and caches a corrupt
+// client secret, which makes every refresh fail with invalid_client.
+const CLIENT_SECRET_REGEX = /GOCSPX-[A-Za-z0-9_-]{28}/g;
+
+export const AICODE_OAUTH_SCOPE = 'https://www.googleapis.com/auth/aicode';
+
+export const ANTIGRAVITY_OAUTH_SCOPES = Object.freeze([
+  'openid',
+  'https://www.googleapis.com/auth/userinfo.email',
+  'https://www.googleapis.com/auth/userinfo.profile',
+  'https://www.googleapis.com/auth/cloud-platform',
+  'https://www.googleapis.com/auth/cclog',
+  'https://www.googleapis.com/auth/experimentsandconfigs',
+  AICODE_OAUTH_SCOPE,
+]);
+
+export function normalizeGrantedScopes(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return [...new Set(raw.map((v) => String(v || '').trim()).filter(Boolean))];
+  }
+  return [...new Set(String(raw || '').split(/\s+/).map((v) => v.trim()).filter(Boolean))];
+}
+
+export function hasAICodeScope(raw: unknown): boolean {
+  return normalizeGrantedScopes(raw).includes(AICODE_OAUTH_SCOPE);
+}
+
+export interface AccessTokenScopeInfo {
+  ok: boolean;
+  scopes: string[];
+  hasAICodeScope: boolean;
+  status?: number;
+  error?: string;
+}
+
+/**
+ * Ask Google which scopes this access token actually carries. A refresh grant
+ * can only keep/reduce scopes that were present at original consent time; it
+ * cannot add aicode later. So this is the authoritative way to tell whether a
+ * token is usable by Antigravity 2.41.3+ before overwriting live credentials.
+ */
+export async function fetchAccessTokenScopeInfo(accessToken: string): Promise<AccessTokenScopeInfo> {
+  const token = String(accessToken || '').trim();
+  if (!token) {
+    return { ok: false, scopes: [], hasAICodeScope: false, error: '缺少 access_token' };
+  }
+  try {
+    const res = await requestGoogleApi(
+      `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(token)}`
+    );
+    if (res.status === 200 && res.data && typeof res.data === 'object') {
+      const scopes = normalizeGrantedScopes(res.data.scope);
+      return {
+        ok: true,
+        scopes,
+        hasAICodeScope: scopes.includes(AICODE_OAUTH_SCOPE),
+        status: res.status,
+      };
+    }
+    return {
+      ok: false,
+      scopes: [],
+      hasAICodeScope: false,
+      status: res.status,
+      error:
+        String(res.data?.error_description || res.data?.error || '') ||
+        `Google tokeninfo HTTP ${res.status}`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      scopes: [],
+      hasAICodeScope: false,
+      error: err?.message || String(err),
+    };
+  }
+}
 
 let memoryOAuthCache: LocalOAuthClientCache | null = null;
 
@@ -145,6 +223,18 @@ function ensureLocalOAuthDiscovery(): LocalOAuthClientCache {
     }
   }
 
+  // A cached "verified" pair can still become stale after an Antigravity
+  // update rotates a client secret (or after an older greedy regex cached
+  // trailing garbage). Only keep verified pairs whose secret was rediscovered
+  // verbatim from the current binaries.
+  const discoveredSecrets = new Set(allSecrets);
+  for (const key of ['antigravity_enterprise', 'unified'] as const) {
+    const pair = verifiedPairs[key];
+    if (pair && !discoveredSecrets.has(pair.clientSecret)) {
+      delete verifiedPairs[key];
+    }
+  }
+
   const nextCache: LocalOAuthClientCache = {
     binaryFingerprint: fingerprint,
     verifiedPairs,
@@ -247,6 +337,8 @@ export interface OAuthAccountResult {
   idToken?: string;
   name?: string;
   oauthClientKey?: string;
+  grantedScopes?: string[];
+  hasAICodeScope?: boolean;
 }
 
 export function requestGoogleApi(
@@ -624,8 +716,8 @@ export async function resolveTokenInfo(rawInput: string): Promise<OAuthAccountRe
     if (parsed && typeof parsed === 'object') {
       const tokenObj = parsed.token || parsed;
       const refreshToken = tokenObj.refresh_token || parsed.refresh_token || '';
-      const accessToken = tokenObj.access_token || parsed.access_token || '';
-      const idToken = tokenObj.id_token || parsed.id_token || '';
+      let accessToken = tokenObj.access_token || parsed.access_token || '';
+      let idToken = tokenObj.id_token || parsed.id_token || '';
       let email = parsed.email || tokenObj.email || '';
       let name = parsed.name || tokenObj.name || '';
 
@@ -652,7 +744,13 @@ export async function resolveTokenInfo(rawInput: string): Promise<OAuthAccountRe
             email = resolved.email || email;
             name = resolved.name || name;
             resolvedClientKey = resolved.oauthClientKey || resolvedClientKey;
+            if (!accessToken && resolved.accessToken) accessToken = resolved.accessToken;
+            if (!idToken && resolved.idToken) idToken = resolved.idToken;
           } catch {}
+        }
+        let scopeInfo: AccessTokenScopeInfo | null = null;
+        if (accessToken) {
+          scopeInfo = await fetchAccessTokenScopeInfo(accessToken).catch(() => null);
         }
         return {
           email: email || '',
@@ -661,6 +759,9 @@ export async function resolveTokenInfo(rawInput: string): Promise<OAuthAccountRe
           idToken,
           name: name || (email ? email.split('@')[0] : 'User'),
           ...(resolvedClientKey ? { oauthClientKey: resolvedClientKey } : {}),
+          ...(scopeInfo?.ok
+            ? { grantedScopes: scopeInfo.scopes, hasAICodeScope: scopeInfo.hasAICodeScope }
+            : {}),
         };
       }
 
@@ -678,6 +779,9 @@ export async function resolveTokenInfo(rawInput: string): Promise<OAuthAccountRe
   if (trimmed.startsWith('1//') || trimmed.length >= 40) {
     try {
       const resolved = await exchangeRefreshToken(trimmed);
+      const scopeInfo = resolved.accessToken
+        ? await fetchAccessTokenScopeInfo(resolved.accessToken).catch(() => null)
+        : null;
       return {
         email: resolved.email,
         refreshToken: trimmed,
@@ -685,6 +789,9 @@ export async function resolveTokenInfo(rawInput: string): Promise<OAuthAccountRe
         idToken: resolved.idToken,
         name: resolved.name || (resolved.email ? resolved.email.split('@')[0] : 'User'),
         ...(resolved.oauthClientKey ? { oauthClientKey: resolved.oauthClientKey } : {}),
+        ...(scopeInfo?.ok
+          ? { grantedScopes: scopeInfo.scopes, hasAICodeScope: scopeInfo.hasAICodeScope }
+          : {}),
       };
     } catch (e: any) {
       console.warn('Google online resolution warning:', e);
@@ -814,6 +921,23 @@ export function loginWithGoogleBrowser(): Promise<OAuthAccountResult> {
               const rfToken = tokenRes.data.refresh_token;
               const accToken = tokenRes.data.access_token || '';
               const idToken = tokenRes.data.id_token || '';
+              // Authorization-code response normally includes scope. If it
+              // does not, ask tokeninfo so an old/misconfigured OAuth client
+              // can never silently import a token that Antigravity 2.41.3+
+              // will immediately sign out again.
+              let grantedScopes = normalizeGrantedScopes(tokenRes.data.scope);
+              if (!grantedScopes.includes(AICODE_OAUTH_SCOPE) && accToken) {
+                const scopeInfo = await fetchAccessTokenScopeInfo(accToken);
+                if (scopeInfo.ok) grantedScopes = scopeInfo.scopes;
+              }
+              if (!grantedScopes.includes(AICODE_OAUTH_SCOPE)) {
+                const msg =
+                  'Google 授权结果缺少 aicode 权限（https://www.googleapis.com/auth/aicode）。' +
+                  '请确认正在使用更新后的插件重新授权；该凭据不能供 Antigravity 2.41.3+ 使用。';
+                respondPage(res, 400, '❌', '授权权限不完整', msg);
+                reject(new Error(msg));
+                return;
+              }
 
               let email = '';
               let name = '';
@@ -850,6 +974,8 @@ export function loginWithGoogleBrowser(): Promise<OAuthAccountResult> {
                 accessToken: accToken,
                 idToken,
                 name: name || (email ? email.split('@')[0] : 'User'),
+                grantedScopes,
+                hasAICodeScope: true,
               });
             } catch (e: any) {
               respondPage(res, 500, '❌', '授权失败', e?.message || String(e));
@@ -887,7 +1013,7 @@ export function loginWithGoogleBrowser(): Promise<OAuthAccountResult> {
           prompt: 'consent',
           redirect_uri: redirectUri,
           scope:
-            'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs',
+            ANTIGRAVITY_OAUTH_SCOPES.join(' '),
         }).toString();
 
       vscode.env.openExternal(vscode.Uri.parse(authUrl));

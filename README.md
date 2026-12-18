@@ -2,6 +2,12 @@
 
 > 专为 **Google Antigravity**（反重力）打造的高性能 VS Code 状态监控、配额预警、多账号免关窗无感切换与高颜值仪表盘伴侣插件。
 
+> **v1.9.5（Antigravity 2.41.3 / agy 1.6.0 热切修复）**
+> - 修复旧 `refresh_token` 每次切号后首次被核心“缺少 aicode scope → 强制退出”清空登录态的问题：写入凭据时保留/补上 `aicode_scope_sign_out_attempted_at` 标记，核心会保留令牌并走 CCPA 回退，不再回欢迎页。
+> - Google OAuth 浏览器登录补上 `https://www.googleapis.com/auth/aicode` scope，新授权优先使用完整权限。
+> - 修复从新版二进制提取 OAuth client secret 的贪婪匹配问题（缓存错误密钥导致 `invalid_client`）。
+> - 修复同邮箱重新授权后 `current_account_id` 未更新的问题。
+
 [![VS Code Extension](https://img.shields.io/badge/VS%20Code-v1.80.0+-007acc.svg?logo=visualstudiocode)](https://marketplace.visualstudio.com/)
 [![Version](https://img.shields.io/badge/version-1.7.0-blue.svg)](https://github.com/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4+-3178c6.svg?logo=typescript)](https://www.typescriptlang.org/)

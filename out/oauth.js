@@ -33,7 +33,10 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.resolveCloudCodeUserAgent = exports.DEFAULT_HUB_LS_VERSION = void 0;
+exports.ANTIGRAVITY_OAUTH_SCOPES = exports.AICODE_OAUTH_SCOPE = exports.resolveCloudCodeUserAgent = exports.DEFAULT_HUB_LS_VERSION = void 0;
+exports.normalizeGrantedScopes = normalizeGrantedScopes;
+exports.hasAICodeScope = hasAICodeScope;
+exports.fetchAccessTokenScopeInfo = fetchAccessTokenScopeInfo;
 exports.resolveOAuthClientCandidates = resolveOAuthClientCandidates;
 exports.requestGoogleApi = requestGoogleApi;
 exports.fetchAvailableModelsOnline = fetchAvailableModelsOnline;
@@ -54,7 +57,70 @@ Object.defineProperty(exports, "DEFAULT_HUB_LS_VERSION", { enumerable: true, get
 Object.defineProperty(exports, "resolveCloudCodeUserAgent", { enumerable: true, get: function () { return hubClient_1.resolveCloudCodeUserAgent; } });
 const utils_1 = require("./utils");
 const CLIENT_ID_REGEX = /[0-9]{10,15}-[a-z0-9]{20,45}\.apps\.googleusercontent\.com/g;
-const CLIENT_SECRET_REGEX = /GOCSPX-[A-Za-z0-9_-]{24,40}/g;
+// Google client secrets in Antigravity binaries are "GOCSPX-" + 28 chars.
+// Do not use a greedy upper bound here: Go string tables concatenate adjacent
+// strings, so {24,40} consumes bytes from the next string and caches a corrupt
+// client secret, which makes every refresh fail with invalid_client.
+const CLIENT_SECRET_REGEX = /GOCSPX-[A-Za-z0-9_-]{28}/g;
+exports.AICODE_OAUTH_SCOPE = 'https://www.googleapis.com/auth/aicode';
+exports.ANTIGRAVITY_OAUTH_SCOPES = Object.freeze([
+    'openid',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/userinfo.profile',
+    'https://www.googleapis.com/auth/cloud-platform',
+    'https://www.googleapis.com/auth/cclog',
+    'https://www.googleapis.com/auth/experimentsandconfigs',
+    exports.AICODE_OAUTH_SCOPE,
+]);
+function normalizeGrantedScopes(raw) {
+    if (Array.isArray(raw)) {
+        return [...new Set(raw.map((v) => String(v || '').trim()).filter(Boolean))];
+    }
+    return [...new Set(String(raw || '').split(/\s+/).map((v) => v.trim()).filter(Boolean))];
+}
+function hasAICodeScope(raw) {
+    return normalizeGrantedScopes(raw).includes(exports.AICODE_OAUTH_SCOPE);
+}
+/**
+ * Ask Google which scopes this access token actually carries. A refresh grant
+ * can only keep/reduce scopes that were present at original consent time; it
+ * cannot add aicode later. So this is the authoritative way to tell whether a
+ * token is usable by Antigravity 2.41.3+ before overwriting live credentials.
+ */
+async function fetchAccessTokenScopeInfo(accessToken) {
+    const token = String(accessToken || '').trim();
+    if (!token) {
+        return { ok: false, scopes: [], hasAICodeScope: false, error: '缺少 access_token' };
+    }
+    try {
+        const res = await requestGoogleApi(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(token)}`);
+        if (res.status === 200 && res.data && typeof res.data === 'object') {
+            const scopes = normalizeGrantedScopes(res.data.scope);
+            return {
+                ok: true,
+                scopes,
+                hasAICodeScope: scopes.includes(exports.AICODE_OAUTH_SCOPE),
+                status: res.status,
+            };
+        }
+        return {
+            ok: false,
+            scopes: [],
+            hasAICodeScope: false,
+            status: res.status,
+            error: String(res.data?.error_description || res.data?.error || '') ||
+                `Google tokeninfo HTTP ${res.status}`,
+        };
+    }
+    catch (err) {
+        return {
+            ok: false,
+            scopes: [],
+            hasAICodeScope: false,
+            error: err?.message || String(err),
+        };
+    }
+}
 let memoryOAuthCache = null;
 function getOAuthCacheFilePath() {
     return path.join((0, utils_1.getAntigravityToolsDir)(), 'oauth_clients.json');
@@ -167,6 +233,17 @@ function ensureLocalOAuthDiscovery() {
         for (const sec of secrets) {
             if (!allSecrets.includes(sec))
                 allSecrets.push(sec);
+        }
+    }
+    // A cached "verified" pair can still become stale after an Antigravity
+    // update rotates a client secret (or after an older greedy regex cached
+    // trailing garbage). Only keep verified pairs whose secret was rediscovered
+    // verbatim from the current binaries.
+    const discoveredSecrets = new Set(allSecrets);
+    for (const key of ['antigravity_enterprise', 'unified']) {
+        const pair = verifiedPairs[key];
+        if (pair && !discoveredSecrets.has(pair.clientSecret)) {
+            delete verifiedPairs[key];
         }
     }
     const nextCache = {
@@ -544,8 +621,8 @@ async function resolveTokenInfo(rawInput) {
         if (parsed && typeof parsed === 'object') {
             const tokenObj = parsed.token || parsed;
             const refreshToken = tokenObj.refresh_token || parsed.refresh_token || '';
-            const accessToken = tokenObj.access_token || parsed.access_token || '';
-            const idToken = tokenObj.id_token || parsed.id_token || '';
+            let accessToken = tokenObj.access_token || parsed.access_token || '';
+            let idToken = tokenObj.id_token || parsed.id_token || '';
             let email = parsed.email || tokenObj.email || '';
             let name = parsed.name || tokenObj.name || '';
             if (!email && idToken) {
@@ -567,8 +644,16 @@ async function resolveTokenInfo(rawInput) {
                         email = resolved.email || email;
                         name = resolved.name || name;
                         resolvedClientKey = resolved.oauthClientKey || resolvedClientKey;
+                        if (!accessToken && resolved.accessToken)
+                            accessToken = resolved.accessToken;
+                        if (!idToken && resolved.idToken)
+                            idToken = resolved.idToken;
                     }
                     catch { }
+                }
+                let scopeInfo = null;
+                if (accessToken) {
+                    scopeInfo = await fetchAccessTokenScopeInfo(accessToken).catch(() => null);
                 }
                 return {
                     email: email || '',
@@ -577,6 +662,9 @@ async function resolveTokenInfo(rawInput) {
                     idToken,
                     name: name || (email ? email.split('@')[0] : 'User'),
                     ...(resolvedClientKey ? { oauthClientKey: resolvedClientKey } : {}),
+                    ...(scopeInfo?.ok
+                        ? { grantedScopes: scopeInfo.scopes, hasAICodeScope: scopeInfo.hasAICodeScope }
+                        : {}),
                 };
             }
             // 合法 JSON 但缺 refresh_token：直接报错，
@@ -590,6 +678,9 @@ async function resolveTokenInfo(rawInput) {
     if (trimmed.startsWith('1//') || trimmed.length >= 40) {
         try {
             const resolved = await exchangeRefreshToken(trimmed);
+            const scopeInfo = resolved.accessToken
+                ? await fetchAccessTokenScopeInfo(resolved.accessToken).catch(() => null)
+                : null;
             return {
                 email: resolved.email,
                 refreshToken: trimmed,
@@ -597,6 +688,9 @@ async function resolveTokenInfo(rawInput) {
                 idToken: resolved.idToken,
                 name: resolved.name || (resolved.email ? resolved.email.split('@')[0] : 'User'),
                 ...(resolved.oauthClientKey ? { oauthClientKey: resolved.oauthClientKey } : {}),
+                ...(scopeInfo?.ok
+                    ? { grantedScopes: scopeInfo.scopes, hasAICodeScope: scopeInfo.hasAICodeScope }
+                    : {}),
             };
         }
         catch (e) {
@@ -706,6 +800,23 @@ function loginWithGoogleBrowser() {
                             const rfToken = tokenRes.data.refresh_token;
                             const accToken = tokenRes.data.access_token || '';
                             const idToken = tokenRes.data.id_token || '';
+                            // Authorization-code response normally includes scope. If it
+                            // does not, ask tokeninfo so an old/misconfigured OAuth client
+                            // can never silently import a token that Antigravity 2.41.3+
+                            // will immediately sign out again.
+                            let grantedScopes = normalizeGrantedScopes(tokenRes.data.scope);
+                            if (!grantedScopes.includes(exports.AICODE_OAUTH_SCOPE) && accToken) {
+                                const scopeInfo = await fetchAccessTokenScopeInfo(accToken);
+                                if (scopeInfo.ok)
+                                    grantedScopes = scopeInfo.scopes;
+                            }
+                            if (!grantedScopes.includes(exports.AICODE_OAUTH_SCOPE)) {
+                                const msg = 'Google 授权结果缺少 aicode 权限（https://www.googleapis.com/auth/aicode）。' +
+                                    '请确认正在使用更新后的插件重新授权；该凭据不能供 Antigravity 2.41.3+ 使用。';
+                                respondPage(res, 400, '❌', '授权权限不完整', msg);
+                                reject(new Error(msg));
+                                return;
+                            }
                             let email = '';
                             let name = '';
                             if (idToken) {
@@ -730,6 +841,8 @@ function loginWithGoogleBrowser() {
                                 accessToken: accToken,
                                 idToken,
                                 name: name || (email ? email.split('@')[0] : 'User'),
+                                grantedScopes,
+                                hasAICodeScope: true,
                             });
                         }
                         catch (e) {
@@ -765,7 +878,7 @@ function loginWithGoogleBrowser() {
                     access_type: 'offline',
                     prompt: 'consent',
                     redirect_uri: redirectUri,
-                    scope: 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs',
+                    scope: exports.ANTIGRAVITY_OAUTH_SCOPES.join(' '),
                 }).toString();
             vscode.env.openExternal(vscode.Uri.parse(authUrl));
         });
