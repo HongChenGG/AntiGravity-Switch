@@ -1,3 +1,4 @@
+import { DisplayHint, hintFromStatus } from './membershipDisplay';
 import * as vscode from 'vscode';
 
 import * as fs from 'fs';
@@ -110,6 +111,9 @@ export class AntigravityService {
   private statsInFlight: Promise<TokenStats | null> | null = null;
 
   private accountSummariesCache: { list: AccountSummary[]; ts: number } | null = null;
+
+  // Labels from an already-received status; no new requests or disk writes.
+  private readonly displayHints = new Map<string, DisplayHint>();
 
   private memoryQuotaFallback = new Map<string, AccountQuota>();
 
@@ -1332,6 +1336,11 @@ export class AntigravityService {
           }
 
           const hubTier = extractSubscriptionTierFromStatusResponse(userStatusRes);
+          if (hubEmail && detailEmail && hubEmail === detailEmail) {
+            this.displayHints.set(currentId, hintFromStatus(userStatusRes));
+          } else {
+            this.displayHints.delete(currentId);
+          }
 
           this.deleteG4ArgonPersistentEntry(currentId);
 
@@ -1876,6 +1885,7 @@ export class AntigravityService {
             name: a.name,
 
             custom_label: a.custom_label ?? null,
+            membershipDisplay: this.displayHints.get(a.id),
 
             disabled,
 

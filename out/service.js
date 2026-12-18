@@ -34,6 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AntigravityService = void 0;
+const membershipDisplay_1 = require("./membershipDisplay");
 const vscode = __importStar(require("vscode"));
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
@@ -64,6 +65,8 @@ class AntigravityService {
     statsCache = null;
     statsInFlight = null;
     accountSummariesCache = null;
+    // Labels from an already-received status; no new requests or disk writes.
+    displayHints = new Map();
     memoryQuotaFallback = new Map();
     batchRefreshInFlight = null;
     hubEndpointsCache = null;
@@ -691,6 +694,12 @@ class AntigravityService {
                         hubModels = (0, accountQuota_1.extractModelsFromCascadeConfigs)(cascadeRes);
                     }
                     const hubTier = (0, accountQuota_1.extractSubscriptionTierFromStatusResponse)(userStatusRes);
+                    if (hubEmail && detailEmail && hubEmail === detailEmail) {
+                        this.displayHints.set(currentId, (0, membershipDisplay_1.hintFromStatus)(userStatusRes));
+                    }
+                    else {
+                        this.displayHints.delete(currentId);
+                    }
                     this.deleteG4ArgonPersistentEntry(currentId);
                     if (!detail.quota || typeof detail.quota !== 'object') {
                         detail.quota = {};
@@ -969,6 +978,7 @@ class AntigravityService {
                         email: a.email,
                         name: a.name,
                         custom_label: a.custom_label ?? null,
+                        membershipDisplay: this.displayHints.get(a.id),
                         disabled,
                         is_current: a.id === currentId,
                         last_used: a.last_used,

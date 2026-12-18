@@ -1,3 +1,4 @@
+import { membership } from './membershipDisplay';
 import {
   AccountInfo,
   AccountPoolStats,
@@ -1400,15 +1401,12 @@ export function formatAccountQuickPickDisplay(
   const g4Prefix = acc.hasGemini4 ? '🔥 ' : '';
   const label = `${statusEmoji} ${g4Prefix}${acc.email}${acc.isCurrent ? '  (当前)' : ''}`;
 
-  const tierTag = acc.isFreeTier
-    ? `[${acc.tierDisplay}]`
-    : acc.hasGemini4
-    ? `[🔥G4${acc.hasOpus55 ? '+Opus5.5' : ''} · ${acc.tierDisplay}]`
-    : `[${acc.tierDisplay}${acc.hasOpus ? ' · Opus' : ''}]`;
+  const membershipLabel = membership(acc).label;
+  const tierTag = `[${membershipLabel}]`;
 
   let description: string;
   if (acc.isForbidden) {
-    description = `🚫 账号受限/无权限 (Forbidden) · [${acc.tierDisplay}]`;
+    description = `🚫 账号受限/无权限 (Forbidden) · [${membershipLabel}]`;
   } else if (acc.isDisabled) {
     description = `⏸ 已禁用 · ${tierTag}`;
   } else if (acc.isRateLimited) {
@@ -1438,7 +1436,7 @@ export function formatAccountQuickPickDisplay(
     const rPart = acc.geminiResetTime
       ? ` · ⏳${formatCountdownCompact(acc.geminiResetTime, nowMs)}后重置`
       : '';
-    description = `[${acc.tierDisplay} 免费体验] ${gPart}${rPart}`;
+    description = `[${membershipLabel} 免费体验] ${gPart}${rPart}`;
   } else {
     const g4Seg =
       acc.hasGemini4 && !acc.g4SharesGeminiPool && acc.g4Pct !== null

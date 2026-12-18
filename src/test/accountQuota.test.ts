@@ -1171,7 +1171,7 @@ test('8.1 Dashboard Account Pool HTML renderer: renders G4 independent pool, res
   );
 
   assert.deepStrictEqual(classifyAccountPoolFilters(g4Current), ['all', 'g4']);
-  assert.deepStrictEqual(classifyAccountPoolFilters(coolingXss), ['all', 'pro']);
+  assert.deepStrictEqual(classifyAccountPoolFilters(coolingXss), ['all']);
 
   const freeStarter = summarizeAccount(
     makeAccount({
@@ -1334,7 +1334,7 @@ test('9.1 Downgraded-to-Free and Dropped-G4 Pro accounts move out of G4 to their
   assert.strictEqual(droppedG4Pro.g4Pct, null);
   assert.strictEqual(droppedG4Pro.hasOpus55, false);
   assert.strictEqual(droppedG4Pro.hasOpus, true);
-  assert.deepStrictEqual(classifyAccountPoolFilters(droppedG4Pro), ['all', 'pro']);
+  assert.deepStrictEqual(classifyAccountPoolFilters(droppedG4Pro), ['all']);
 
   const html = renderAccountPoolSection([droppedG4Pro, downgradedFree], BASE_NOW_MS);
   assert.ok(html.includes('Gemini 3.8 Flash'));
@@ -1342,8 +1342,8 @@ test('9.1 Downgraded-to-Free and Dropped-G4 Pro accounts move out of G4 to their
   assert.ok(!html.includes('G4 Argon + Opus 5.5'));
   assert.ok(html.includes('🆓 Starter 基础体验'));
   assert.ok(html.includes('data-action="toggle-disable"'));
-  assert.ok(html.includes('🔥 G4 Pro 可用: 0 / 0'));
-  assert.ok(html.includes('🆓 免费 Free: 1 / 1'));
+  assert.ok(html.includes('G4 模型: 0 / 0'));
+  assert.ok(html.includes('基础配额: 1 / 1'));
 });
 
 test('9.2 Exhausted G4 (0%), expired G4 cache, usableG4 counts, status emoji, sorting, and reset suffix text', () => {
@@ -1462,7 +1462,7 @@ test('9.2 Exhausted G4 (0%), expired G4 cache, usableG4 counts, status emoji, so
 
   const html = renderAccountPoolSection([g4Usable, g4ExhaustedPartial, stdProHigh], BASE_NOW_MS);
   assert.ok(html.includes('🔴 G4已耗尽'));
-  assert.ok(html.includes('🔥 G4 Pro 可用: 1 / 2'));
+  assert.ok(html.includes('G4 模型: 1 / 2'));
   assert.ok(!html.includes('已重置重置'));
 
   // QuickPick also never duplicates 已重置
@@ -1599,7 +1599,7 @@ test('10.1 Unified Gemini Pool: Argon/Carbon/Neon + Opus 5.5 share Gemini 5h/wee
   assert.ok(!html.includes('G4 共享池'));
   assert.ok(!html.includes('高阶能力 / 独立池'));
   assert.ok(html.includes('Gemini 4 Argon'));
-  assert.ok(html.includes('🔥 G4 Pro 可用: 1 / 2'));
+  assert.ok(html.includes('G4 模型: 1 / 2'));
   assert.ok(!html.includes('切入 IDE 后直读余量'));
 
   // Token usage helper covers Hydrogen / Neon / Carbon / Argon while excluding disabled & sonar

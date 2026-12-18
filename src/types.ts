@@ -33,6 +33,8 @@ export interface AccountQuota {
 }
 
 export interface AccountInfo {
+  /** Display only; never participates in permissions, ranking, or routing. */
+  membershipDisplay?: import('./membershipDisplay').DisplayHint;
   id: string;
   email: string;
   name: string;

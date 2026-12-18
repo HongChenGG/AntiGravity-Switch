@@ -1,0 +1,62 @@
+{
+  "name": "antigravity-membership-lens",
+  "displayName": "Antigravity 会员来源（只读）",
+  "publisher": "local-dev",
+  "version": "1.0.0",
+  "description": "查看本地手工登记的订阅资料；不读取账号会话，也不访问网络。",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "main": "./extension.cjs",
+  "categories": [
+    "Visualization"
+  ],
+  "license": "MIT",
+  "activationEvents": [
+    "onCommand:membershipLens.show",
+    "onCommand:membershipLens.configure"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "membershipLens.show",
+        "title": "会员来源：打开只读面板"
+      },
+      {
+        "command": "membershipLens.configure",
+        "title": "会员来源：编辑本地显示资料"
+      }
+    ],
+    "configuration": {
+      "title": "会员来源",
+      "properties": {
+        "membershipLens.records": {
+          "type": "array",
+          "scope": "application",
+          "default": [],
+          "description": "仅作显示。用别名而不是邮箱；不要填写密码、Token 或其他凭据。套餐填写订阅页文本，渠道可按已知信息手动标记。",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "plan": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "string",
+                "enum": [
+                  "未确认",
+                  "Jio",
+                  "直购"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

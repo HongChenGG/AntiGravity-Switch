@@ -59,7 +59,7 @@ export class CommandController {
       {
         id: 'switch-account',
         label: `$(account) 👥 切换反重力账号 & 查看各号剩余额度${email}`,
-        description: '置顶高阶 Pro 可用账号，实时查看 5h/周限额与动态可用模型',
+        description: '置顶具备 G4 模型能力的账号，实时查看 5h/周限额与动态可用模型',
       },
       {
         id: 'refresh-all-quotas',
@@ -243,12 +243,12 @@ export class CommandController {
     }
     if (rank === 1) {
       if (acc.hasGemini4) {
-        return `🔥 高阶 Pro 可用账号 (${pool.usableG4}/${pool.totalG4} 可用)`;
+        return `🔥 具备 G4 模型能力的账号 (${pool.usableG4}/${pool.totalG4} 可用)`;
       }
-      return '⚡ 普通 Pro 可用账号';
+      return '其他可用账号';
     }
     if (rank === 2) {
-      return `⏳ 限流冷却中付费账号 (${pool.rateLimited} 个 · 自动显示恢复倒计时)`;
+      return `⏳ 限流冷却中账号 (${pool.rateLimited} 个 · 自动显示恢复倒计时)`;
     }
     if (rank === 3) {
       return '❓ 待同步额度账号';

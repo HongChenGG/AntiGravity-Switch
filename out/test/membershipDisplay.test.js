@@ -1,0 +1,60 @@
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
+Object.defineProperty(exports, "__esModule", { value: true });
+const assert = __importStar(require("assert"));
+const membershipDisplay_1 = require("../membershipDisplay");
+const raw = (p) => ({ quota: { subscription_tier: p } });
+const cases = [
+    ['Google AI Pro', 'unknown'], ['Google AI Pro (Jio)', 'jio'], ['Jio会员', 'jio'], ['official-jio-not-confirmed', 'unknown'], ['Non-Jio Pro', 'unknown'], ['SuperJioPro', 'unknown'],
+    ['Pro direct subscription', 'direct'], ['Billed by Google', 'unknown'], ['Google AI Pro 官方直购', 'direct'], ['标准 Pro', 'unknown'], ['', 'unknown'], ['Starter', 'unknown'], ['Ultra', 'unknown']
+];
+for (const [p, expected] of cases)
+    assert.strictEqual((0, membershipDisplay_1.membership)(raw(p)).source, expected, p);
+for (const note of ['[Jio]', 'JIO', 'jio pro'])
+    assert.strictEqual((0, membershipDisplay_1.membership)({ ...raw('Google AI Pro'), custom_label: note }).evidence, '手动标记');
+for (const note of ['[直购]', '直购 Pro', '直接订阅'])
+    assert.strictEqual((0, membershipDisplay_1.membership)({ ...raw('Google AI Pro'), custom_label: note }).source, 'direct');
+for (const note of ['不是 [Jio]', '普通 Pro', 'Jio?', '[Jio] [直购]'])
+    assert.strictEqual((0, membershipDisplay_1.membership)({ ...raw('Pro'), custom_label: note }).source, 'unknown');
+const h = (id, name, planName) => (0, membershipDisplay_1.hintFromStatus)({ userStatus: { userTier: { id, name } }, planInfo: { planName } });
+assert.strictEqual((0, membershipDisplay_1.membership)({ ...raw('Pro'), membershipDisplay: h('pro-tier', 'Google AI Pro', 'Jio Pro') }).label, 'Pro · Jio 联名');
+assert.strictEqual((0, membershipDisplay_1.membership)({ ...raw('Pro'), custom_label: '[直购]', membershipDisplay: h('Pro', 'Jio Pro', 'Pro direct subscription') }).source, 'unknown');
+assert.strictEqual((0, membershipDisplay_1.membership)({ ...raw('Pro'), membershipDisplay: h('pro', 'Plus', '') }).plan, '未注明');
+assert.strictEqual((0, membershipDisplay_1.membership)({ ...raw('Pro'), custom_label: '[直购]', membershipDisplay: h('Pro', 'Jio Pro', '') }).source, 'jio');
+const html = (0, membershipDisplay_1.renderMembershipOverview)([raw('Pro'), raw('Pro direct subscription'), raw('Jio Pro'), raw('')]);
+for (const [name, n] of [['jio', 1], ['direct', 1], ['unknown', 2]])
+    assert.ok(new RegExp('member-' + name + '"><span>[^<]+</span><strong>' + n + '</strong>').test(html));
+console.log('Membership source, tier, conflict, manual evidence and exclusive counts: PASS');
+//# sourceMappingURL=membershipDisplay.test.js.map

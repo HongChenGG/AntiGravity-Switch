@@ -34,6 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DashboardPanel = void 0;
+const membershipDisplay_1 = require("./membershipDisplay");
 const vscode = __importStar(require("vscode"));
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
@@ -458,7 +459,7 @@ class DashboardPanel {
             </div>
             <div class="kpi-sub">${g4UsageTokens > 0
                     ? `${rangeLabel}用量 ${(0, utils_1.formatTokens)(g4UsageTokens)}${g4UsageShare !== null ? ` (${g4UsageShare}%)` : ''} · $${g4UsageCost.toFixed(2)}`
-                    : 'Pro 独立周限额池 (不与 Gemini 3.8 共享)'}</div>
+                    : '独立周限额池（模型能力，不代表订阅来源）'}</div>
           </div>
         `;
             }
@@ -979,6 +980,12 @@ class DashboardPanel {
             color: #64748b;
           }
           ${(0, dashboardAccountPool_1.getAccountPoolStyles)()}
+          ${membershipDisplay_1.membershipCss}
+          .nav-actions,.nav-bar,.sub-header{flex-wrap:wrap;gap:8px}.brand-logo{box-shadow:none}
+          .kpi-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));align-items:stretch}
+          .kpi-card,.chart-card{box-shadow:none;border-radius:8px}.kpi-value{font-variant-numeric:tabular-nums}
+          .vscode-high-contrast .kpi-card,.vscode-high-contrast-light .kpi-card{border-color:var(--vscode-contrastBorder)}
+          @media(max-width:680px){body{padding:12px}.charts-row{grid-template-columns:minmax(0,1fr)}.nav-actions{gap:5px}.kpi-value{font-size:22px}}
         </style>
       </head>
       <body>
@@ -1001,7 +1008,7 @@ class DashboardPanel {
         <!-- Sub Header Banner -->
         <div class="sub-header">
           <div class="sub-title">
-            <h1>⊞ 首页</h1>
+            <h1>使用概览</h1>
             <div class="sub-desc">AntiGravity 本地 Token 账单 · 当前账号: <span style="color:#fff;font-weight:600;">${(0, utils_1.escapeHtml)(status.account?.email || '已连接')}</span></div>
           </div>
           <div class="range-selector">
@@ -1010,6 +1017,7 @@ class DashboardPanel {
           </div>
         </div>
 
+        ${(0, membershipDisplay_1.renderMembershipOverview)(accountSummaries, currentSummary || status.account)}
         <!-- KPI Cards -->
         <div class="kpi-grid">
           <div class="kpi-card">
