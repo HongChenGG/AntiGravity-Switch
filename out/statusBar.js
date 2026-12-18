@@ -57,7 +57,8 @@ class StatusBarController {
             return;
         }
         // 按配额族归纳（Gemini / Gemini 4 / Claude-GPT），多组不再互相覆盖
-        const families = (0, utils_1.extractQuotaFamilies)(status.account?.quota?.quota_groups);
+        const families = (0, utils_1.extractQuotaFamilies)(status.account?.quota?.quota_groups)
+            .filter(f => f.key !== 'gemini-4' || (0, membershipDisplay_1.explicitG4)(status.account?.quota?.models));
         const currentSummary = status.account ? (0, accountQuota_1.summarizeAccount)(status.account) : null;
         const todayTokens = (0, utils_1.formatTokens)(status.stats?.today?.total_tokens ?? 0);
         const vm = (0, accountQuota_1.computeStatusBarViewModel)({
@@ -84,23 +85,12 @@ class StatusBarController {
         md.supportHtml = true;
         md.appendMarkdown('### 🚀 Google Antigravity (反重力) 状态监控\n\n');
         const email = status.account?.email || '未登录/未识别';
-        const rawTier = status.account?.quota?.subscription_tier;
-        const capSuffix = currentSummary?.capabilityTags.length
-            ? ` (${currentSummary.capabilityTags.join(' · ')})`
-            : '';
-        const tierLabel = currentSummary?.isFreeTier
-            ? `${currentSummary.tierDisplay}${capSuffix}`
-            : rawTier
-                ? `${rawTier}${capSuffix}`
-                : currentSummary
-                    ? `${currentSummary.tierDisplay}${capSuffix}`
-                    : 'Google AI';
         const processStatus = status.isAgyRunning
             ? `🟢 运行中 (PID: ${status.agyPid ?? '自动托管'})`
             : '🔴 未检测到后台进程';
         md.appendMarkdown(`- **当前账号**: \`${email}\`\n`);
-        md.appendMarkdown(`- **套餐及能力**: \`${tierLabel}\`\n`);
         const subscription = (0, membershipDisplay_1.membership)(currentSummary || status.account);
+        md.appendMarkdown(`- **会员套餐**: ${subscription.label}\n`);
         md.appendMarkdown(`- **订阅渠道**: ${subscription.sourceLabel}（${subscription.evidence}）\n`);
         if (currentSummary?.availableModels?.length) {
             const modelsPreview = currentSummary.availableModels.slice(0, 8).join(' · ');
@@ -114,8 +104,7 @@ class StatusBarController {
         if (poolSummaries && poolSummaries.length > 0) {
             const pool = (0, accountQuota_1.computePoolStats)(poolSummaries);
             const coolingBit = pool.rateLimited > 0 ? ` · 限流冷却 \`${pool.rateLimited}\`` : '';
-            const g4Bit = pool.totalG4 > 0 ? ` · **高阶 G4 可用** \`${pool.usableG4}/${pool.totalG4}\`` : '';
-            md.appendMarkdown(`- **账号池余量**: 总计 \`${pool.total}\` · **Gemini 可用** \`${pool.usableGemini}\`${g4Bit}${coolingBit}\n`);
+            md.appendMarkdown(`- **账号池余量**: 总计 \`${pool.total}\` · **Gemini 可用** \`${pool.usableGemini}\`${coolingBit}\n`);
         }
         md.appendMarkdown('\n');
         // 动态配额族摘要（展示云端返回的全部组与重置倒计时）
@@ -147,7 +136,7 @@ class StatusBarController {
         }
         // Quota details
         md.appendMarkdown('---\n');
-        md.appendMarkdown('#### ⏳ 周期限额与配额 (Quotas)\n\n');
+        md.appendMarkdown('#### ⏳ 周期限额与配额 (Quotas)\n\n配额记录可能来自缓存，不表示当前支持该模型。\n\n');
         const quotaGroups = (0, accountQuota_1.normalizeQuotaGroups)(status.account?.quota?.quota_groups);
         if (quotaGroups.length > 0) {
             md.appendMarkdown('| 模型组 | 周期 | 剩余配额 | 多久重置 |\n');

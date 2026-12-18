@@ -1178,18 +1178,14 @@ function getAccountStatusEmoji(acc) {
 }
 function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
     const statusEmoji = getAccountStatusEmoji(acc);
-    const g4Prefix = acc.hasGemini4 ? '🔥 ' : '';
-    const label = `${statusEmoji} ${g4Prefix}${acc.email}${acc.isCurrent ? '  (当前)' : ''}`;
+    const displayG4 = (0, membershipDisplay_1.explicitG4)(acc.quota?.models);
+    const label = `${statusEmoji} ${acc.email}${acc.isCurrent ? '  (当前)' : ''}`;
     const sub = (0, membershipDisplay_1.membership)(acc);
     const channel = `${sub.sourceLabel}（${sub.evidence}）`;
-    const tierTag = acc.isFreeTier
-        ? `[${acc.tierDisplay}]`
-        : acc.hasGemini4
-            ? `[🔥G4${acc.hasOpus55 ? '+Opus5.5' : ''} · ${acc.tierDisplay}]`
-            : `[${acc.tierDisplay}${acc.hasOpus ? ' · Opus' : ''}]`;
+    const tierTag = `[${sub.label}]`;
     let description;
     if (acc.isForbidden) {
-        description = `🚫 账号受限/无权限 (Forbidden) · [${acc.tierDisplay}]`;
+        description = `🚫 账号受限/无权限 (Forbidden) · ${tierTag}`;
     }
     else if (acc.isDisabled) {
         description = `⏸ 已禁用 · ${tierTag}`;
@@ -1206,8 +1202,8 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
         const localTime = acc.geminiResetTime
             ? ` ${formatShortLocalResetTime(acc.geminiResetTime, nowMs)}恢复`
             : '恢复';
-        const headName = acc.hasGemini4 && acc.g4SharesGeminiPool ? 'Gemini(含G4)' : '3.8';
-        const g4PrefixInfo = acc.hasGemini4 && !acc.g4SharesGeminiPool && acc.g4Pct !== null
+        const headName = displayG4 && acc.g4SharesGeminiPool ? 'Gemini(含G4)' : '3.8';
+        const g4PrefixInfo = displayG4 && !acc.g4SharesGeminiPool && acc.g4Pct !== null
             ? `G4: ${acc.g4Pct}%(周${acc.g4ResetTime ? ` ⏳${formatCountdownCompact(acc.g4ResetTime, nowMs)}` : ''}) · `
             : '';
         description = `${tierTag} · ${g4PrefixInfo}${headName}: 🔴 0% (${limitLabel} · ⏳${countdown}${localTime})`;
@@ -1217,13 +1213,13 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
         const rPart = acc.geminiResetTime
             ? ` · ⏳${formatCountdownCompact(acc.geminiResetTime, nowMs)}后重置`
             : '';
-        description = `[${acc.tierDisplay} 免费体验] ${gPart}${rPart}`;
+        description = `${tierTag} ${gPart}${rPart}`;
     }
     else {
-        const g4Seg = acc.hasGemini4 && !acc.g4SharesGeminiPool && acc.g4Pct !== null
+        const g4Seg = displayG4 && !acc.g4SharesGeminiPool && acc.g4Pct !== null
             ? `G4: ${acc.g4Pct}%(周${acc.g4ResetTime ? ` ⏳${formatCountdownCompact(acc.g4ResetTime, nowMs)}` : ''}) · `
             : '';
-        const gPrefix = acc.hasGemini4 && acc.g4SharesGeminiPool ? 'Gemini(含G4)' : '3.8';
+        const gPrefix = displayG4 && acc.g4SharesGeminiPool ? 'Gemini(含G4)' : '3.8';
         let gPart = `${gPrefix}: 未同步`;
         if (acc.gemini5hPct !== null && acc.geminiWeeklyPct !== null) {
             gPart = `${gPrefix}: ${acc.gemini5hPct}%(5h)/${acc.geminiWeeklyPct}%(周)`;
@@ -1255,12 +1251,12 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
         description = `${tierTag} · ${g4Seg}${gPart}${rPart}${clPart}`;
     }
     // Detail: 完整明细（G4 池状态、Gemini 5h & 周 + 重置倒计时、Claude 5h & 周 + 重置倒计时、生图、更新时间）
-    const detailSegments = [`订阅渠道：${channel}`];
+    const detailSegments = [`会员套餐：${sub.label}`, `订阅渠道：${channel}`];
     if (acc.isForbidden) {
         detailSegments.push('该账号已被 Google 限制访问 Antigravity 配额');
     }
     else {
-        if (acc.hasGemini4 && !acc.g4SharesGeminiPool) {
+        if (displayG4 && !acc.g4SharesGeminiPool) {
             if (acc.g4Pct !== null) {
                 const rg4 = acc.g4ResetTime
                     ? ` (⏳${formatCountdownHuman(acc.g4ResetTime, nowMs)} / ${formatShortLocalResetTime(acc.g4ResetTime, nowMs)})`
@@ -1271,7 +1267,7 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
                 detailSegments.push('🔥G4: 支持 (待同步最新余量)');
             }
         }
-        const gTitle = acc.hasGemini4 && acc.g4SharesGeminiPool ? 'Gemini(含G4/3.8)' : 'Gemini 3.8';
+        const gTitle = displayG4 && acc.g4SharesGeminiPool ? 'Gemini(含G4/3.8)' : 'Gemini 3.8';
         const gBits = [];
         if (acc.gemini5hPct !== null) {
             const r5 = acc.gemini5hResetTime
@@ -1337,7 +1333,8 @@ function formatFractionPct(fraction) {
  * - 仅有 Claude/3P 组时直接以 Claude 为主显。
  */
 function computeStatusBarViewModel(params) {
-    const { families, currentSummary, displayFormat, todayTokens } = params;
+    const { currentSummary, displayFormat, todayTokens } = params;
+    const families = params.families.filter(f => f.key !== 'gemini-4' || (0, membershipDisplay_1.explicitG4)(currentSummary?.quota?.models));
     const primary = families.find((f) => f.key === 'gemini') ||
         families.find((f) => f.key === 'gemini-4') ||
         null;
@@ -1435,7 +1432,7 @@ function computeStatusBarViewModel(params) {
         }
     }
     else {
-        const label = primary?.key === 'gemini-4' ? '反重力G4' : '反重力';
+        const label = '反重力';
         const showClaudeInCompact = claudeHasQuota && ((!primary && weeklyGeminiFraction !== null) || claudeConsumed);
         const claudeSeg = showClaudeInCompact
             ? ` | Claude${claudeWarn} ${claudeCompactPair}`

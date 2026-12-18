@@ -893,7 +893,7 @@ test('7.1 Model & fraction helpers, quota normalization, and QuickPick display f
         quota: {
             subscription_tier: 'Google AI Pro',
             last_updated: Math.floor(BASE_NOW_MS / 1000),
-            models: [{ name: 'claude-opus-5-5-high', percentage: 100, reset_time: resetIso }],
+            models: [{ name: 'gemini-4-argon-high', percentage: 100, reset_time: isoAfterHours(4) }, { name: 'claude-opus-5-5-high', percentage: 100, reset_time: resetIso }],
             quota_groups: {
                 'gemini-5h': { remaining_fraction: 0.88, window: '5h', reset_time: resetIso },
                 'gemini-weekly': {
@@ -911,7 +911,7 @@ test('7.1 Model & fraction helpers, quota normalization, and QuickPick display f
     }), BASE_NOW_MS);
     assert.strictEqual((0, accountQuota_1.getAccountStatusEmoji)(summary), '🟢');
     const qp = (0, accountQuota_1.formatAccountQuickPickDisplay)(summary, BASE_NOW_MS);
-    assert.ok(qp.label.includes('🔥 qp@example.com  (当前)'));
+    assert.ok(qp.label.includes('qp@example.com  (当前)') && !qp.label.includes('🔥'));
     assert.ok(qp.description.includes('G4: 34%'));
     assert.ok(qp.description.includes('3.8: 88%(5h)/95%(周)'));
     assert.ok(qp.detail.includes('🔥G4 Argon(独立周池): 34%'));
@@ -926,7 +926,7 @@ test('8.1 Dashboard Account Pool HTML renderer: renders G4 independent pool, res
         is_current: true,
         quota: {
             subscription_tier: 'Google AI Pro',
-            models: [{ name: 'claude-opus-5-5-high', percentage: 100, reset_time: isoAfterHours(4) }],
+            models: [{ name: 'gemini-4-argon-high', percentage: 100, reset_time: isoAfterHours(4) }, { name: 'claude-opus-5-5-high', percentage: 100, reset_time: isoAfterHours(4) }],
             quota_groups: {
                 'gemini-5h': { remaining_fraction: 0.88, window: '5h', reset_time: isoAfterHours(3) },
                 'gemini-weekly': {
@@ -965,8 +965,8 @@ test('8.1 Dashboard Account Pool HTML renderer: renders G4 independent pool, res
             },
         },
     }), BASE_NOW_MS);
-    assert.deepStrictEqual(classifyAccountPoolFilters(g4Current), ['all', 'g4']);
-    assert.deepStrictEqual(classifyAccountPoolFilters(coolingXss), ['all', 'pro']);
+    assert.deepStrictEqual(classifyAccountPoolFilters(g4Current), ['all', 'unconfirmed']);
+    assert.deepStrictEqual(classifyAccountPoolFilters(coolingXss), ['all', 'unconfirmed']);
     const freeStarter = (0, accountQuota_1.summarizeAccount)(makeAccount({
         id: 'acc-free',
         email: 'free@example.com',
@@ -1046,7 +1046,7 @@ test('9.1 Downgraded-to-Free and Dropped-G4 Pro accounts move out of G4 to their
     assert.strictEqual(downgradedFree.tierDisplay, 'Free');
     assert.strictEqual(downgradedFree.hasGemini4, false);
     assert.strictEqual(downgradedFree.g4Pct, null);
-    assert.deepStrictEqual(classifyAccountPoolFilters(downgradedFree), ['all', 'free']);
+    assert.deepStrictEqual(classifyAccountPoolFilters(downgradedFree), ['all', 'unconfirmed']);
     // Case B: Active Pro (has 5h bucket), but live models reverted from Opus 5.5 -> Opus 4.6;
     // stale Argon cache must be ignored so it routes cleanly to ordinary Pro.
     const droppedG4Pro = (0, accountQuota_1.summarizeAccount)(makeAccount({
@@ -1109,15 +1109,15 @@ test('9.1 Downgraded-to-Free and Dropped-G4 Pro accounts move out of G4 to their
     assert.strictEqual(droppedG4Pro.g4Pct, null);
     assert.strictEqual(droppedG4Pro.hasOpus55, false);
     assert.strictEqual(droppedG4Pro.hasOpus, true);
-    assert.deepStrictEqual(classifyAccountPoolFilters(droppedG4Pro), ['all', 'pro']);
+    assert.deepStrictEqual(classifyAccountPoolFilters(droppedG4Pro), ['all', 'unconfirmed']);
     const html = renderAccountPoolSection([droppedG4Pro, downgradedFree], BASE_NOW_MS);
     assert.ok(html.includes('Gemini 3.8 Flash'));
     assert.ok(html.includes('Claude Opus 4.6'));
     assert.ok(!html.includes('G4 Argon + Opus 5.5'));
-    assert.ok(html.includes('🆓 Starter 基础体验'));
+    assert.ok(html.includes('Pro（来源待确认）'));
     assert.ok(html.includes('data-action="toggle-disable"'));
-    assert.ok(html.includes('G4 模型可用: 0 / 0'));
-    assert.ok(html.includes('🆓 免费 Free: 1 / 1'));
+    assert.ok(html.includes('待确认 / 其他 (2)'));
+    assert.ok(html.includes('Free (0)'));
 });
 test('9.2 Exhausted G4 (0%), expired G4 cache, usableG4 counts, status emoji, sorting, and reset suffix text', () => {
     const { renderAccountPoolSection } = require('../dashboardAccountPool');
@@ -1126,7 +1126,7 @@ test('9.2 Exhausted G4 (0%), expired G4 cache, usableG4 counts, status emoji, so
         email: 'g4-usable@example.com',
         quota: {
             subscription_tier: 'Google AI Pro',
-            models: [{ name: 'claude-opus-5-5-high', percentage: 100, reset_time: isoAfterHours(3) }],
+            models: [{ name: 'gemini-4-argon-high', percentage: 100, reset_time: isoAfterHours(4) }, { name: 'claude-opus-5-5-high', percentage: 100, reset_time: isoAfterHours(3) }],
             quota_groups: {
                 'gemini-5h': { remaining_fraction: 0.72, window: '5h', reset_time: isoAfterHours(3) },
                 'gemini-argon-wtu-weekly': {
@@ -1142,7 +1142,7 @@ test('9.2 Exhausted G4 (0%), expired G4 cache, usableG4 counts, status emoji, so
         email: 'g4-exhausted-partial@example.com',
         quota: {
             subscription_tier: 'Google AI Pro',
-            models: [{ name: 'claude-opus-5-5-high', percentage: 100, reset_time: isoAfterHours(3) }],
+            models: [{ name: 'gemini-4-argon-high', percentage: 100, reset_time: isoAfterHours(4) }, { name: 'claude-opus-5-5-high', percentage: 100, reset_time: isoAfterHours(3) }],
             quota_groups: {
                 'gemini-5h': { remaining_fraction: 1.0, window: '5h', reset_time: isoAfterHours(4) },
                 'gemini-weekly': {
@@ -1211,7 +1211,7 @@ test('9.2 Exhausted G4 (0%), expired G4 cache, usableG4 counts, status emoji, so
     assert.strictEqual((0, accountQuota_1.formatResetStatusText)(isoAfterHours(2), BASE_NOW_MS), '2小时0分后重置');
     const html = renderAccountPoolSection([g4Usable, g4ExhaustedPartial, stdProHigh], BASE_NOW_MS);
     assert.ok(html.includes('🔴 G4已耗尽'));
-    assert.ok(html.includes('G4 模型可用: 1 / 2'));
+    assert.ok(!html.includes('data-pool-filter="g4"'));
     assert.ok(!html.includes('已重置重置'));
     // QuickPick also never duplicates 已重置
     const expiredQp = (0, accountQuota_1.formatAccountQuickPickDisplay)((0, accountQuota_1.summarizeAccount)(makeAccount({
@@ -1322,7 +1322,7 @@ test('10.1 Unified Gemini Pool: Argon/Carbon/Neon + Opus 5.5 share Gemini 5h/wee
     assert.ok(!html.includes('G4 共享池'));
     assert.ok(!html.includes('高阶能力 / 独立池'));
     assert.ok(html.includes('Gemini 4 Argon'));
-    assert.ok(html.includes('G4 模型可用: 1 / 2'));
+    assert.ok(!html.includes('data-pool-filter="g4"'));
     assert.ok(!html.includes('切入 IDE 后直读余量'));
     // Token usage helper covers Hydrogen / Neon / Carbon / Argon while excluding disabled & sonar
     assert.strictEqual(isGemini4UsageModelName('Gemini 4 Hydrogen (High)'), true);
@@ -1984,23 +1984,23 @@ test('13.2 syncRuntimeCredentials removes unified flag for legacy token and upda
         fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
 });
-test('14.1 Display keeps the old non-G4 filter independent of subscription provenance', () => {
+test('14.1 Membership filters match subscription evidence independently of quota or model capabilities', () => {
     const { classifyAccountPoolFilters, renderAccountPoolSection } = require('../dashboardAccountPool');
     const rawQuota = { subscription_tier: 'Google AI Pro', models: [] };
     const linked = (0, accountQuota_1.summarizeAccount)(makeAccount({ id: 'a', email: 'a@example.invalid', custom_label: '[Jio]', quota: rawQuota }), BASE_NOW_MS);
     const direct = (0, accountQuota_1.summarizeAccount)(makeAccount({ id: 'b', email: 'b@example.invalid', custom_label: '[直购]', quota: rawQuota }), BASE_NOW_MS);
     const unknown = (0, accountQuota_1.summarizeAccount)(makeAccount({ id: 'c', email: 'c@example.invalid', custom_label: null, quota: rawQuota }), BASE_NOW_MS);
     const free = (0, accountQuota_1.summarizeAccount)(makeAccount({ id: 'd', email: 'd@example.invalid', quota: { subscription_tier: 'Starter', models: [] } }), BASE_NOW_MS);
-    for (const account of [linked, direct, unknown]) {
-        assert.deepStrictEqual(classifyAccountPoolFilters(account), ['all', 'pro']);
-    }
+    assert.deepStrictEqual(classifyAccountPoolFilters(linked), ['all', 'jio-pro']);
+    assert.deepStrictEqual(classifyAccountPoolFilters(direct), ['all', 'regular-pro']);
+    assert.deepStrictEqual(classifyAccountPoolFilters(unknown), ['all', 'unconfirmed']);
     assert.deepStrictEqual(classifyAccountPoolFilters(free), ['all', 'free']);
     const html = renderAccountPoolSection([linked, direct, unknown, free], BASE_NOW_MS);
-    assert.ok(html.includes('data-pool-filter="pro" onclick="setPoolFilter(\'pro\')"'));
-    assert.ok(html.includes('其他非 G4 (3)'));
-    assert.ok(html.includes('Jio 联名'));
-    assert.ok(html.includes('直接订阅'));
-    assert.ok(html.includes('来源待确认'));
+    assert.ok(html.includes('data-pool-filter="jio-pro"'));
+    assert.ok(!html.includes('data-pool-filter="g4"'));
+    assert.ok(html.includes('Jio Pro (1)'));
+    assert.ok(html.includes('普通 Pro (1)'));
+    assert.ok(html.includes('Pro（来源待确认）'));
     assert.ok((0, accountQuota_1.formatAccountQuickPickDisplay)(linked, BASE_NOW_MS).detail.includes('Jio 联名（手动标记）'));
 });
 async function runAll() {

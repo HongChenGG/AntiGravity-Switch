@@ -76,7 +76,7 @@ class CommandController {
             {
                 id: 'switch-account',
                 label: `$(account) 👥 切换反重力账号 & 查看各号剩余额度${email}`,
-                description: '置顶具备 G4 模型能力的账号，实时查看 5h/周限额与动态可用模型',
+                description: '查看会员套餐、账号状态和已有配额信息',
             },
             {
                 id: 'refresh-all-quotas',
@@ -172,7 +172,7 @@ class CommandController {
             if (!options?.reopenSwitchPicker) {
                 const freshSummaries = await this.service.fetchAccountSummaries(true);
                 const pool = (0, accountQuota_1.computePoolStats)(freshSummaries);
-                vscode.window.showInformationMessage(`已刷新 ${result.total} 个账号额度（成功 ${result.succeeded}）：🔥 高阶可用 ${pool.usableG4}/${pool.totalG4} 个，Gemini 可用 ${pool.usableGemini} 个！`);
+                vscode.window.showInformationMessage(`已刷新 ${result.total} 个账号额度（成功 ${result.succeeded}）：Gemini 可用 ${pool.usableGemini} 个！`);
             }
         });
         if (options?.reopenSwitchPicker) {
@@ -224,10 +224,7 @@ class CommandController {
             return '📌 当前激活账号';
         }
         if (rank === 1) {
-            if (acc.hasGemini4) {
-                return `🔥 具备 G4 模型能力的账号 (${pool.usableG4}/${pool.totalG4} 可用)`;
-            }
-            return '其他可用账号';
+            return '可用账号';
         }
         if (rank === 2) {
             return `⏳ 限流冷却中账号 (${pool.rateLimited} 个 · 自动显示恢复倒计时)`;
@@ -236,7 +233,7 @@ class CommandController {
             return '❓ 待同步额度账号';
         }
         if (rank === 4) {
-            return `🆓 免费体验账号 (Free Starter · 共 ${pool.freeTotal ?? 0} 个 · 可用 ${pool.usableFree ?? 0} 个)`;
+            return `🆓 基础配额组`;
         }
         return '🚫 受限 / 已禁用账号';
     }
@@ -263,7 +260,7 @@ class CommandController {
                     {
                         isRefreshAction: true,
                         label: '$(sync) 刷新全部账号最新剩余额度',
-                        description: `并发查询全部 ${pool.total} 个账号 5h/周限额、多久重置与动态可用模型 (高阶可用 ${pool.usableG4}/${pool.totalG4} · Gemini 可用 ${pool.usableGemini})`,
+                        description: `并发查询全部 ${pool.total} 个账号 5h/周限额、多久重置与动态可用模型 (Gemini 可用 ${pool.usableGemini})`,
                         alwaysShow: true,
                     },
                 ];

@@ -357,7 +357,8 @@ class DashboardPanel {
             ? (0, utils_1.formatTokens)(Math.round((block.input_tokens + block.cached_tokens) / block.request_count))
             : '0';
         // ---- 配额族（Gemini / Gemini 4 / Claude-GPT）----
-        const families = (0, utils_1.extractQuotaFamilies)(status.account?.quota?.quota_groups);
+        const families = (0, utils_1.extractQuotaFamilies)(status.account?.quota?.quota_groups)
+            .filter(f => f.key !== 'gemini-4' || (0, membershipDisplay_1.explicitG4)(status.account?.quota?.models));
         const gemini4 = families.find((f) => f.key === 'gemini-4') || null;
         const currentSummary = accountSummaries.find((a) => a.isCurrent) ||
             (status.account ? accountSummaries.find((a) => a.id === status.account?.id) : undefined) ||
@@ -369,8 +370,7 @@ class DashboardPanel {
         const g4UsageShare = g4UsageTokens > 0 && block.total_tokens > 0
             ? ((g4UsageTokens / block.total_tokens) * 100).toFixed(1)
             : null;
-        const showG4Card = Boolean(gemini4 ||
-            currentSummary?.hasGemini4 ||
+        const showG4Card = Boolean((gemini4 && (0, membershipDisplay_1.explicitG4)(currentSummary?.quota?.models || status.account?.quota?.models)) ||
             (currentSummary?.availableModels && currentSummary.availableModels.length > 0) ||
             g4UsageTokens > 0);
         const pct = (f) => f === null || f === undefined ? '--' : (0, utils_1.formatPercent)(f);
@@ -428,7 +428,7 @@ class DashboardPanel {
             : '<div class="kpi-sub">暂无配额数据</div>';
         let g4CardHtml = '';
         if (showG4Card) {
-            if (gemini4) {
+            if (gemini4 && (0, membershipDisplay_1.explicitG4)(currentSummary?.quota?.models || status.account?.quota?.models)) {
                 // Google 已提供 G4 Argon 独立周限额组（不与 Gemini 3.8 共享）
                 const g4FiveHtml = gemini4.fiveHour !== null
                     ? `
@@ -476,7 +476,7 @@ class DashboardPanel {
                     : '';
                 g4CardHtml = `
           <div class="kpi-card" style="border-color: rgba(139, 92, 246, 0.45);">
-            <div class="kpi-title">🧩 当前账号开放模型 (${liveModels.length || g4ModelsDetail.length})</div>
+            <div class="kpi-title">🧩 ${liveModels.length ? '当前账号开放模型 (' + liveModels.length + ')' : '历史 G4 模型用量'}</div>
             ${modelTagsHtml
                     ? `<div style="margin:4px 0 6px;line-height:1.5;">${modelTagsHtml}</div>`
                     : `<div class="kpi-value">${(0, utils_1.formatTokens)(g4UsageTokens)}</div>`}
@@ -1150,7 +1150,10 @@ class DashboardPanel {
           function setRange(range) {
             vscode.postMessage({ command: 'setRange', range });
           }
-          function setPoolFilter(filterKey) {
+          function setPoolFilter(filterKey, restoring) {
+            const button = Array.from(document.querySelectorAll('.ag-filter-btn')).find(b => b.getAttribute('data-pool-filter') === filterKey);
+            const exists = Array.from(document.querySelectorAll('.ag-pool-row')).some(r => (r.getAttribute('data-filters') || '').split(' ').includes(filterKey));
+            if (!button || (restoring && !exists)) filterKey = 'all';
             const prev = vscode.getState() || {};
             vscode.setState({ ...prev, poolFilter: filterKey });
             document.querySelectorAll('.ag-filter-btn').forEach((btn) => {
@@ -1217,7 +1220,7 @@ class DashboardPanel {
           (function restorePoolFilter() {
             const saved = vscode.getState();
             if (saved && saved.poolFilter && saved.poolFilter !== 'all') {
-              setPoolFilter(saved.poolFilter);
+              setPoolFilter(saved.poolFilter, true);
             }
           })();
         </script>
