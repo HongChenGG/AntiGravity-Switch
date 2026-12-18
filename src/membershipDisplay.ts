@@ -45,26 +45,27 @@ export function membership(a?: DisplayRecord | null) {
   const conflicted = base.conflict || !!live?.conflict || (!!live && live.source !== 'unknown' && base.source !== 'unknown' && live.source !== base.source);
   const reported = conflicted ? 'unknown' : live && live.source !== 'unknown' ? live.source : base.source;
   const note = clean(a?.custom_label);
-  const j = /^(?:\[jio\]|jio(?: ?pro| 联名| 会员)?|jio联名|jio会员)$/.test(note);
-  const d = /^(?:\[(?:direct|直购)\]|直购|直购 ?pro|普通 ?pro|官方直购|直接订阅|direct pro)$/.test(note);
+  const j = /(?:^|\|[ \t]*)\[jio\](?=$|\s)/.test(note) || /^(?:jio(?: ?pro| 联名| 会员)?|jio联名|jio会员)$/.test(note);
+  const d = /(?:^|\|[ \t]*)\[(?:direct|直购)\](?=$|\s)/.test(note) || /^(?:直购|直购 ?pro|普通 ?pro|官方直购|直接订阅|direct pro)$/.test(note);
   const labelled: Source = j === d ? 'unknown' : j ? 'jio' : 'direct';
-  const noteConflict = reported !== 'unknown' && labelled !== 'unknown' && reported !== labelled;
+  const repeatedTags = /^(?:(?:\[(?:jio|direct|直购)\])\s*){2,}/.test(note);
+  const noteConflict = repeatedTags || (j && d) || (reported !== 'unknown' && labelled !== 'unknown' && reported !== labelled);
   const source: Source = conflicted || noteConflict ? 'unknown' : reported !== 'unknown' ? reported : labelled;
   const planConflict = base.planConflict || !!live?.planConflict || (!!live && live.plan !== '未注明' && base.plan !== '未注明' && live.plan !== base.plan);
   const reportedPlan = planConflict ? '未注明' : live && live.plan !== '未注明' ? live.plan : base.plan;
-  const plan = reportedPlan === '未注明' && !base.planConflict && !live?.planConflict && base.plan === '未注明' &&
-    (!live || live.plan === '未注明') && labelled !== 'unknown' && /pro/.test(note) ? 'Pro' : reportedPlan;
+  const plan = reportedPlan === '未注明' && !planConflict && !noteConflict && labelled !== 'unknown' && /^(?:jio ?pro|直购 ?pro|普通 ?pro|direct pro)$/.test(note) ? 'Pro' : reportedPlan;
   const evidence = planConflict || conflicted || noteConflict ? '订阅资料不一致' : reported !== 'unknown' ? '订阅资料' : labelled !== 'unknown' ? '手动标记' : '没有渠道信息';
   const key: PlanFilter = plan === 'Ultra' ? 'ultra' : plan === 'Free' ? 'free' :
-    plan === 'Pro' && source === 'jio' ? 'jio-pro' : plan === 'Pro' && source === 'direct' ? 'regular-pro' : 'unconfirmed';
-  const label = key === 'unconfirmed' ? (plan === 'Pro' ? 'Pro（来源待确认）' : plan === '未注明' ? '套餐待确认' : plan + '（其他套餐）') : planNames[key];
+    plan === 'Pro' && source === 'jio' ? 'jio-pro' : plan === 'Pro' && source === 'direct' ? 'regular-pro' :
+    plan === 'Pro' ? 'pro-unspecified' : 'other-plan';
+  const label = key === 'other-plan' ? (plan === '未注明' ? '套餐未注明' : plan + '（其他套餐）') : planNames[key];
   return { key, source, plan, sourceLabel: names[source], evidence, label };
 }
-export const planNames = { 'regular-pro':'普通 Pro', 'jio-pro':'Jio Pro', free:'Free', ultra:'Ultra', unconfirmed:'待确认 / 其他' } as const;
+export const planNames = { 'regular-pro':'普通 Pro', 'jio-pro':'Jio Pro', free:'Free', ultra:'Ultra', 'pro-unspecified':'Pro（渠道未注明）', 'other-plan':'其他 / 套餐未注明' } as const;
 export type PlanFilter = keyof typeof planNames;
 export const planKeys = Object.keys(planNames) as PlanFilter[];
 export function planCounts(records: DisplayRecord[]): Record<PlanFilter,number> {
-  const c = {'regular-pro':0,'jio-pro':0,free:0,ultra:0,unconfirmed:0};
+  const c = {'regular-pro':0,'jio-pro':0,free:0,ultra:0,'pro-unspecified':0,'other-plan':0};
   for (const r of records) c[membership(r).key]++;
   return c;
 }
@@ -80,13 +81,13 @@ export const membershipCss = `
 .member-hero{border:1px solid var(--vscode-panel-border,#384558);border-radius:12px;padding:18px 22px;margin-bottom:16px;background:var(--vscode-editorWidget-background,#17202d);color:var(--vscode-foreground,#e5edf5)}
 .member-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}.member-overline{font-size:11px;font-weight:650;letter-spacing:.09em;color:var(--vscode-descriptionForeground,#9ca9b7)}
 .member-head h2{font-size:19px;margin:4px 0 10px;letter-spacing:-.025em;font-weight:650}.member-selected,.member-note{font-size:12px;color:var(--vscode-descriptionForeground,#9ca9b7)}
-.member-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px}.member-cell{color:inherit;display:flex;gap:12px;align-items:center;justify-content:space-between;border:1px solid var(--vscode-panel-border,#384558);padding:9px 12px;border-radius:6px}.member-cell strong{font-size:20px;font-variant-numeric:tabular-nums}.member-cell span:before,.member-tag:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--member-dot,#8996a6);margin-right:7px}.member-ultra{--member-dot:var(--vscode-charts-yellow,#e9bf63)}.member-free{--member-dot:var(--vscode-charts-green,#75ae8c)}.member-jio-pro,.member-jio{--member-dot:var(--vscode-charts-purple,#ae8ce3)}.member-regular-pro,.member-direct{--member-dot:var(--vscode-charts-blue,#64b0ed)}.member-note{margin:10px 0 0}.member-tag{display:inline-block;padding:2px 7px;border-radius:4px;border:1px solid var(--vscode-panel-border,#384558);font-size:11px;color:var(--vscode-foreground,#e5edf5)}
+.member-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px}.member-cell{color:inherit;display:flex;gap:12px;align-items:center;justify-content:space-between;border:1px solid var(--vscode-panel-border,#384558);padding:9px 12px;border-radius:6px}.member-cell strong{font-size:20px;font-variant-numeric:tabular-nums}.member-cell span:before,.member-tag:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--member-dot,#8996a6);margin-right:7px}.member-ultra{--member-dot:var(--vscode-charts-yellow,#e9bf63)}.member-free{--member-dot:var(--vscode-charts-green,#75ae8c)}.member-jio-pro,.member-jio{--member-dot:var(--vscode-charts-purple,#ae8ce3)}.member-regular-pro,.member-direct{--member-dot:var(--vscode-charts-blue,#64b0ed)}.member-pro-unspecified{--member-dot:var(--vscode-charts-orange,#d49a69)}.member-note{margin:10px 0 0}.member-tag{display:inline-block;padding:2px 7px;border-radius:4px;border:1px solid var(--vscode-panel-border,#384558);font-size:11px;color:var(--vscode-foreground,#e5edf5)}
 @media(max-width:580px){.member-counts{grid-template-columns:1fr}.member-cell{padding:5px 10px}.member-hero{padding:12px}.member-head{display:block}}
 `;
 export function renderMembershipOverview(records: DisplayRecord[], current?: DisplayRecord | null) {
   const counts = planCounts(records);
   const selected = current ? membership(current) : null;
   return '<section class="member-hero" aria-label="会员套餐"><div class="member-head"><div><div class="member-overline">SUBSCRIPTIONS</div><h2>会员套餐</h2></div>' + (selected ? '<div class="member-selected">当前：' + selected.label + '</div>' : '') + '</div><div class="member-counts">' +
-    planKeys.filter(k=>k!=='unconfirmed'||counts[k]>0).map(k=>'<div class="member-cell member-'+k+'"><span>'+planNames[k]+'</span><strong>'+counts[k]+'</strong></div>').join('') +
-    '</div><p class="member-note">普通 Pro 与 Jio Pro 按订阅来源区分；只有 Pro 字样时保留待确认。模型与配额不决定会员套餐。</p></section>';
+    planKeys.filter(k=>(k!=='other-plan' && k!=='pro-unspecified')||counts[k]>0).map(k=>'<div class="member-cell member-'+k+'"><span>'+planNames[k]+'</span><strong>'+counts[k]+'</strong></div>').join('') +
+    '</div><p class="member-note">已确认是 Pro、但资料没注明渠道的账号单列，不算其他套餐。普通 Pro 和 Jio Pro 只按明确订阅来源区分，模型和配额不决定套餐。</p></section>';
 }

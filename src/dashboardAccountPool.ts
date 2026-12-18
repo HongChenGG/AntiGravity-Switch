@@ -110,7 +110,7 @@ function renderG4Cell(acc: AccountSummary, nowMs: number): string {
 
         ? '<span class="ag-pill ag-pill-g4">🔥 G4 共享池</span>'
 
-        : '<span class="ag-pill ag-pill-g4">🔥 G4 独立周池</span>';
+        : '<span class="ag-pill ag-pill-g4">Gemini 4 独立周池</span>';
 
     return `
 
@@ -142,26 +142,7 @@ function renderG4Cell(acc: AccountSummary, nowMs: number): string {
 
   }
 
-  return `
-
-    <div class="ag-quota-cell">
-
-      <div class="ag-quota-top">
-
-        <span class="ag-pill ag-pill-g4">🔥 支持 G4</span>
-
-      </div>
-
-      <div class="ag-reset-line">${
-
-        acc.g4SharesGeminiPool ? '共享 Gemini 池 · 点击右侧 ↻ 刷新' : '待同步最新余量 (点击右侧 ↻)'
-
-      }</div>
-
-    </div>
-
-  `;
-
+  return '<span class="ag-cell-dash">—</span>';
 }
 
 function renderGemini38Cell(acc: AccountSummary, nowMs: number): string {
@@ -1035,7 +1016,7 @@ export function renderAccountPoolSection(
   const coolingCount = summaries.filter((a) => a.isRateLimited && !a.isDisabled && !a.isForbidden).length;
   // 仅当存在真实独立 G4 配额池时才额外渲染该列；合并至统一 Gemini 池后直接省略此列避免重复
   const hasIndependentG4Col = summaries.some(
-    (a) => explicitG4(a.quota?.models) && !a.g4SharesGeminiPool
+    (a) => explicitG4(a.quota?.models) && !a.g4SharesGeminiPool && a.g4Pct !== null
   );
   const tableColSpan = hasIndependentG4Col ? 5 : 4;
 
@@ -1157,12 +1138,12 @@ export function renderAccountPoolSection(
 
           <button class="ag-filter-btn active" data-pool-filter="all" onclick="setPoolFilter('all')">全部 (${stats.total})</button>
 
-          ${planKeys.filter(k=>k!=='unconfirmed'||counts[k]>0).map(k=>`<button class="ag-filter-btn" data-pool-filter="${k}" onclick="setPoolFilter('${k}')">${planNames[k]} (${counts[k]})</button>`).join('')}
+          ${planKeys.filter(k=>(k!=='other-plan' && k!=='pro-unspecified')||counts[k]>0).map(k=>`<button class="ag-filter-btn" data-pool-filter="${k}" onclick="setPoolFilter('${k}')">${planNames[k]} (${counts[k]})</button>`).join('')}
         </div>
 
         <div style="font-size:11.5px;color:var(--text-muted);">
 
-          按会员套餐筛选；受限或停用状态不改变所属套餐。
+          已确认是 Pro 但没注明渠道时，单列为 Pro（渠道未注明）。
 
         </div>
 
@@ -1178,7 +1159,7 @@ export function renderAccountPoolSection(
 
               <th>账号 / 订阅来源 / 可用模型</th>
 
-              ${hasIndependentG4Col ? '<th>Gemini 4 (独立周池)</th>' : ''}
+              ${hasIndependentG4Col ? '<th>Gemini 4 模型配额</th>' : ''}
 
               <th>Gemini 配额池 (5h / 周)</th>
 

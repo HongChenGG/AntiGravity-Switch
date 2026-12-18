@@ -965,8 +965,8 @@ test('8.1 Dashboard Account Pool HTML renderer: renders G4 independent pool, res
             },
         },
     }), BASE_NOW_MS);
-    assert.deepStrictEqual(classifyAccountPoolFilters(g4Current), ['all', 'unconfirmed']);
-    assert.deepStrictEqual(classifyAccountPoolFilters(coolingXss), ['all', 'unconfirmed']);
+    assert.deepStrictEqual(classifyAccountPoolFilters(g4Current), ['all', 'pro-unspecified']);
+    assert.deepStrictEqual(classifyAccountPoolFilters(coolingXss), ['all', 'pro-unspecified']);
     const freeStarter = (0, accountQuota_1.summarizeAccount)(makeAccount({
         id: 'acc-free',
         email: 'free@example.com',
@@ -977,7 +977,7 @@ test('8.1 Dashboard Account Pool HTML renderer: renders G4 independent pool, res
     }), BASE_NOW_MS);
     assert.deepStrictEqual(classifyAccountPoolFilters(freeStarter), ['all', 'free']);
     const html = renderAccountPoolSection([g4Current, coolingXss], BASE_NOW_MS);
-    assert.ok(html.includes('🔥 G4 独立周池'));
+    assert.ok(html.includes('Gemini 4 独立周池'));
     assert.ok(html.includes('15%'));
     assert.ok(html.includes('✓ 当前激活'));
     assert.ok(html.includes('🔴 周限额耗尽'));
@@ -1046,7 +1046,7 @@ test('9.1 Downgraded-to-Free and Dropped-G4 Pro accounts move out of G4 to their
     assert.strictEqual(downgradedFree.tierDisplay, 'Free');
     assert.strictEqual(downgradedFree.hasGemini4, false);
     assert.strictEqual(downgradedFree.g4Pct, null);
-    assert.deepStrictEqual(classifyAccountPoolFilters(downgradedFree), ['all', 'unconfirmed']);
+    assert.deepStrictEqual(classifyAccountPoolFilters(downgradedFree), ['all', 'pro-unspecified']);
     // Case B: Active Pro (has 5h bucket), but live models reverted from Opus 5.5 -> Opus 4.6;
     // stale Argon cache must be ignored so it routes cleanly to ordinary Pro.
     const droppedG4Pro = (0, accountQuota_1.summarizeAccount)(makeAccount({
@@ -1109,14 +1109,14 @@ test('9.1 Downgraded-to-Free and Dropped-G4 Pro accounts move out of G4 to their
     assert.strictEqual(droppedG4Pro.g4Pct, null);
     assert.strictEqual(droppedG4Pro.hasOpus55, false);
     assert.strictEqual(droppedG4Pro.hasOpus, true);
-    assert.deepStrictEqual(classifyAccountPoolFilters(droppedG4Pro), ['all', 'unconfirmed']);
+    assert.deepStrictEqual(classifyAccountPoolFilters(droppedG4Pro), ['all', 'pro-unspecified']);
     const html = renderAccountPoolSection([droppedG4Pro, downgradedFree], BASE_NOW_MS);
     assert.ok(html.includes('Gemini 3.8 Flash'));
     assert.ok(html.includes('Claude Opus 4.6'));
     assert.ok(!html.includes('G4 Argon + Opus 5.5'));
-    assert.ok(html.includes('Pro（来源待确认）'));
+    assert.ok(html.includes('Pro（渠道未注明）'));
     assert.ok(html.includes('data-action="toggle-disable"'));
-    assert.ok(html.includes('待确认 / 其他 (2)'));
+    assert.ok(html.includes('Pro（渠道未注明） (2)'));
     assert.ok(html.includes('Free (0)'));
 });
 test('9.2 Exhausted G4 (0%), expired G4 cache, usableG4 counts, status emoji, sorting, and reset suffix text', () => {
@@ -1993,14 +1993,14 @@ test('14.1 Membership filters match subscription evidence independently of quota
     const free = (0, accountQuota_1.summarizeAccount)(makeAccount({ id: 'd', email: 'd@example.invalid', quota: { subscription_tier: 'Starter', models: [] } }), BASE_NOW_MS);
     assert.deepStrictEqual(classifyAccountPoolFilters(linked), ['all', 'jio-pro']);
     assert.deepStrictEqual(classifyAccountPoolFilters(direct), ['all', 'regular-pro']);
-    assert.deepStrictEqual(classifyAccountPoolFilters(unknown), ['all', 'unconfirmed']);
+    assert.deepStrictEqual(classifyAccountPoolFilters(unknown), ['all', 'pro-unspecified']);
     assert.deepStrictEqual(classifyAccountPoolFilters(free), ['all', 'free']);
     const html = renderAccountPoolSection([linked, direct, unknown, free], BASE_NOW_MS);
     assert.ok(html.includes('data-pool-filter="jio-pro"'));
     assert.ok(!html.includes('data-pool-filter="g4"'));
     assert.ok(html.includes('Jio Pro (1)'));
     assert.ok(html.includes('普通 Pro (1)'));
-    assert.ok(html.includes('Pro（来源待确认）'));
+    assert.ok(html.includes('Pro（渠道未注明）'));
     assert.ok((0, accountQuota_1.formatAccountQuickPickDisplay)(linked, BASE_NOW_MS).detail.includes('Jio 联名（手动标记）'));
 });
 async function runAll() {
