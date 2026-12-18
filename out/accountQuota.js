@@ -1180,11 +1180,16 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
     const statusEmoji = getAccountStatusEmoji(acc);
     const g4Prefix = acc.hasGemini4 ? '🔥 ' : '';
     const label = `${statusEmoji} ${g4Prefix}${acc.email}${acc.isCurrent ? '  (当前)' : ''}`;
-    const membershipLabel = (0, membershipDisplay_1.membership)(acc).label;
-    const tierTag = `[${membershipLabel}]`;
+    const sub = (0, membershipDisplay_1.membership)(acc);
+    const channel = `${sub.sourceLabel}（${sub.evidence}）`;
+    const tierTag = acc.isFreeTier
+        ? `[${acc.tierDisplay}]`
+        : acc.hasGemini4
+            ? `[🔥G4${acc.hasOpus55 ? '+Opus5.5' : ''} · ${acc.tierDisplay}]`
+            : `[${acc.tierDisplay}${acc.hasOpus ? ' · Opus' : ''}]`;
     let description;
     if (acc.isForbidden) {
-        description = `🚫 账号受限/无权限 (Forbidden) · [${membershipLabel}]`;
+        description = `🚫 账号受限/无权限 (Forbidden) · [${acc.tierDisplay}]`;
     }
     else if (acc.isDisabled) {
         description = `⏸ 已禁用 · ${tierTag}`;
@@ -1212,7 +1217,7 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
         const rPart = acc.geminiResetTime
             ? ` · ⏳${formatCountdownCompact(acc.geminiResetTime, nowMs)}后重置`
             : '';
-        description = `[${membershipLabel} 免费体验] ${gPart}${rPart}`;
+        description = `[${acc.tierDisplay} 免费体验] ${gPart}${rPart}`;
     }
     else {
         const g4Seg = acc.hasGemini4 && !acc.g4SharesGeminiPool && acc.g4Pct !== null
@@ -1250,7 +1255,7 @@ function formatAccountQuickPickDisplay(acc, nowMs = Date.now()) {
         description = `${tierTag} · ${g4Seg}${gPart}${rPart}${clPart}`;
     }
     // Detail: 完整明细（G4 池状态、Gemini 5h & 周 + 重置倒计时、Claude 5h & 周 + 重置倒计时、生图、更新时间）
-    const detailSegments = [];
+    const detailSegments = [`订阅渠道：${channel}`];
     if (acc.isForbidden) {
         detailSegments.push('该账号已被 Google 限制访问 Antigravity 配额');
     }

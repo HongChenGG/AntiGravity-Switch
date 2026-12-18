@@ -21,6 +21,9 @@ function classifyAccountPoolFilters(acc) {
     if (acc.isFreeTier) {
         tags.push('free');
     }
+    else if (!acc.hasGemini4 && !acc.isForbidden && !acc.isDisabled) {
+        tags.push('pro');
+    }
     return tags;
 }
 function barColorClass(pct) {
@@ -870,22 +873,66 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
             (a.g4Pct !== null && a.g4Pct > 0));
     const isG4Usable = (a) => !a.isForbidden && !a.isDisabled && a.g4Pct !== null && a.g4Pct > 0;
     const g4List = summaries.filter((a) => classifyAccountPoolFilters(a).includes('g4'));
+    const proList = summaries.filter((a) => classifyAccountPoolFilters(a).includes('pro'));
     const freeList = summaries.filter((a) => classifyAccountPoolFilters(a).includes('free'));
     const g4Total = g4List.length;
+    const proTotal = proList.length;
     const freeTotal = freeList.length;
     const g4Usable = g4List.filter(isG4Usable).length;
+    const proUsable = proList.filter(isUsable).length;
     const freeUsable = freeList.filter(isUsable).length;
     const coolingCount = summaries.filter((a) => a.isRateLimited && !a.isDisabled && !a.isForbidden).length;
     // 仅当存在真实独立 G4 配额池时才额外渲染该列；合并至统一 Gemini 池后直接省略此列避免重复
     const hasIndependentG4Col = summaries.some((a) => a.hasGemini4 && !a.g4SharesGeminiPool);
     const tableColSpan = hasIndependentG4Col ? 5 : 4;
+    let hasRenderedProSection = false;
+    let hasRenderedFreeSection = false;
+    let hasRenderedDisabledSection = false;
     const rowsList = [];
     if (summaries.length === 0) {
         rowsList.push(`<tr><td colspan="${tableColSpan}" style="text-align:center;color:var(--text-muted);padding:24px;">未检测到本地账号，请点击右上角「➕ 导入账号」</td></tr>`);
     }
     else {
         for (const acc of summaries) {
-            const m = (0, membershipDisplay_1.membership)(acc);
+            if (!hasRenderedProSection && !acc.isFreeTier && !acc.isForbidden && !acc.isDisabled) {
+                hasRenderedProSection = true;
+                rowsList.push(`
+          <tr class="ag-pool-row ag-section-row" data-filters="all g4 pro">
+            <td colspan="${tableColSpan}">
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <span style="color:#38bdf8;">账号配额组（非基础配额） (共 ${g4Total + proTotal} 个 · 可用 ${stats.usablePro} 个)</span>
+                <span style="font-size:11px;font-weight:normal;color:var(--text-muted);">按模型能力和可用配额分组，不代表订阅渠道</span>
+              </div>
+            </td>
+          </tr>
+        `);
+            }
+            else if (!hasRenderedFreeSection && acc.isFreeTier) {
+                hasRenderedFreeSection = true;
+                rowsList.push(`
+          <tr class="ag-pool-row ag-section-row" data-filters="all free">
+            <td colspan="${tableColSpan}">
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <span style="color:#94a3b8;">🆓 免费体验账号池 (Starter · 共 ${freeTotal} 个 · 可用 ${freeUsable} 个)</span>
+                <span style="font-size:11px;font-weight:normal;color:var(--text-muted);">基础体验配额 · 无独立 G4 / Opus 5.5 配额池</span>
+              </div>
+            </td>
+          </tr>
+        `);
+            }
+            else if (!hasRenderedDisabledSection && (acc.isForbidden || acc.isDisabled)) {
+                hasRenderedDisabledSection = true;
+                rowsList.push(`
+          <tr class="ag-pool-row ag-section-row" data-filters="all">
+            <td colspan="${tableColSpan}">
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <span style="color:#ef4444;">🚫 受限 / 已禁用账号</span>
+              </div>
+            </td>
+          </tr>
+        `);
+            }
+            const subscription = (0, membershipDisplay_1.membership)(acc);
             const filterList = classifyAccountPoolFilters(acc).join(' ');
             const emoji = (0, accountQuota_1.getAccountStatusEmoji)(acc);
             const rowClasses = [
@@ -895,6 +942,13 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
             ]
                 .filter(Boolean)
                 .join(' ');
+            const tierClass = acc.hasGemini4
+                ? 'ag-tier-tag ag-tier-g4'
+                : acc.isFreeTier
+                    ? 'ag-tier-tag ag-tier-free'
+                    : acc.isPaidTier
+                        ? 'ag-tier-tag ag-tier-pro'
+                        : 'ag-tier-tag';
             const safeId = escapeHtml(acc.id);
             const safeEmail = escapeHtml(acc.email);
             const disableBtn = `<button class="ag-btn-icon" data-action="toggle-disable" data-account-id="${safeId}" data-disabled="${acc.isDisabled ? '1' : '0'}" title="${acc.isDisabled ? '恢复启用此账号' : '屏蔽/禁用此账号（如 ToS 403 无法对话）'}">${acc.isDisabled ? '✅' : '🚫'}</button>`;
@@ -955,7 +1009,8 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
               ${customLabel}
             </div>
             <div class="ag-acc-meta">
-              <span class="member-tag member-${m.source}" title="${m.evidence}">${m.label} · ${m.evidence}</span>
+              <span class="${tierClass}" title="按现有配额规则归类">配额：${escapeHtml(acc.tierDisplay)}</span>
+              <span class="member-tag member-${subscription.source}" title="${subscription.evidence}">${subscription.label} · ${subscription.evidence}</span>
               ${capHtml}
               ${updatedStr ? `<span>· ${updatedStr}</span>` : ''}
             </div>
@@ -987,10 +1042,11 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
 
             <span class="ag-stat-chip">共 ${stats.total} 个账号</span>
 
-            <span class="ag-stat-chip ag-stat-chip-g4">G4 模型: ${g4Usable} / ${g4Total}</span>
+            <span class="ag-stat-chip ag-stat-chip-g4">G4 模型可用: ${g4Usable} / ${g4Total}</span>
 
+            <span class="ag-stat-chip ag-stat-chip-ok">其他非 G4 可用: ${proUsable} / ${proTotal}</span>
 
-            <span class="ag-stat-chip ag-stat-chip-free">基础配额: ${freeUsable} / ${freeTotal}</span>
+            <span class="ag-stat-chip ag-stat-chip-free">🆓 免费 Free: ${freeUsable} / ${freeTotal}</span>
 
             ${coolingCount > 0 ? `<span class="ag-stat-chip ag-stat-chip-warn">⏳ 限流冷却: ${coolingCount} 个</span>` : ''}
 
@@ -1016,14 +1072,15 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
 
           <button class="ag-filter-btn" data-pool-filter="g4" onclick="setPoolFilter('g4')">G4 能力 (${g4Total})</button>
 
+          <button class="ag-filter-btn" data-pool-filter="pro" onclick="setPoolFilter('pro')">其他非 G4 (${proTotal})</button>
 
-          <button class="ag-filter-btn" data-pool-filter="free" onclick="setPoolFilter('free')">基础配额 (${freeTotal})</button>
+          <button class="ag-filter-btn" data-pool-filter="free" onclick="setPoolFilter('free')">🆓 免费 Free (${freeTotal})</button>
 
         </div>
 
         <div style="font-size:11.5px;color:var(--text-muted);">
 
-          下方按配额能力筛选；订阅来源独立标注。
+          筛选按配额能力；「其他非 G4」不含基础配额或受限账号。订阅渠道单独标注。
 
         </div>
 

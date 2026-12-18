@@ -84,12 +84,24 @@ class StatusBarController {
         md.supportHtml = true;
         md.appendMarkdown('### 🚀 Google Antigravity (反重力) 状态监控\n\n');
         const email = status.account?.email || '未登录/未识别';
-        const subscription = (0, membershipDisplay_1.membership)(currentSummary || status.account);
+        const rawTier = status.account?.quota?.subscription_tier;
+        const capSuffix = currentSummary?.capabilityTags.length
+            ? ` (${currentSummary.capabilityTags.join(' · ')})`
+            : '';
+        const tierLabel = currentSummary?.isFreeTier
+            ? `${currentSummary.tierDisplay}${capSuffix}`
+            : rawTier
+                ? `${rawTier}${capSuffix}`
+                : currentSummary
+                    ? `${currentSummary.tierDisplay}${capSuffix}`
+                    : 'Google AI';
         const processStatus = status.isAgyRunning
             ? `🟢 运行中 (PID: ${status.agyPid ?? '自动托管'})`
             : '🔴 未检测到后台进程';
         md.appendMarkdown(`- **当前账号**: \`${email}\`\n`);
-        md.appendMarkdown(`- **套餐与来源**: \`${subscription.label}\`（${subscription.evidence}）\n`);
+        md.appendMarkdown(`- **套餐及能力**: \`${tierLabel}\`\n`);
+        const subscription = (0, membershipDisplay_1.membership)(currentSummary || status.account);
+        md.appendMarkdown(`- **订阅渠道**: ${subscription.sourceLabel}（${subscription.evidence}）\n`);
         if (currentSummary?.availableModels?.length) {
             const modelsPreview = currentSummary.availableModels.slice(0, 8).join(' · ');
             const moreCount = currentSummary.availableModels.length > 8
