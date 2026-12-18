@@ -5,6 +5,7 @@ exports.modelToPct = modelToPct;
 exports.isExplicitGemini4ModelName = isExplicitGemini4ModelName;
 exports.isGemini4CapableModelName = isGemini4CapableModelName;
 exports.isGemini4UsageModelName = isGemini4UsageModelName;
+exports.isInactiveModelPlaceholder = isInactiveModelPlaceholder;
 exports.extractGemini4UsageFromModels = extractGemini4UsageFromModels;
 exports.extractAvailableModelNames = extractAvailableModelNames;
 exports.isGemini38ModelName = isGemini38ModelName;
@@ -99,6 +100,45 @@ function isGemini4UsageModelName(name) {
     return (isExplicitGemini4ModelName(s) ||
         /gemini[\s\-_.]*4\b|\bhydrogen\b/i.test(s));
 }
+/**
+ * 判断一条模型记录是不是“无权限占位”而不是真正可用的模型额度。
+ *
+ * 实测 Antigravity 对普通 Pro 也会返回 Gemini 4 Neon/Carbon、Opus/Sonnet 5.5
+ * 的条目：部分版本在 name 中带 `-disabled`，部分刷新源则给成普通名称 +
+ * percentage=0、reset_time=''、无 quota_bucket_id、无 observed_remaining_fraction。
+ * 后者看起来像“真实模型已耗尽”，但真正的耗尽模型会有 reset_time（或
+ * quota_bucket_id / observed_remaining_fraction），仍应保留 Pro 资格。
+ * 所以仅排除 name 显式 disabled，以及 0% 且没有任何配额元数据的占位项。
+ */
+function isInactiveModelPlaceholder(model) {
+    if (!model || typeof model !== 'object')
+        return true;
+    const name = String(model.name || '').trim();
+    if (/disabled/i.test(name))
+        return true;
+    const percentage = typeof model.percentage === 'number' && Number.isFinite(model.percentage)
+        ? model.percentage
+        : null;
+    const observed = typeof model.observed_remaining_fraction === 'number' &&
+        Number.isFinite(model.observed_remaining_fraction)
+        ? model.observed_remaining_fraction
+        : null;
+    const resetTime = String(model.reset_time || '').trim();
+    const bucketId = String(model.quota_bucket_id || '').trim();
+    const reportedZero = (percentage !== null && percentage <= 0) || (observed !== null && observed <= 0);
+    const hasQuotaMetadata = resetTime.length > 0 ||
+        bucketId.length > 0 ||
+        (observed !== null && observed > 0) ||
+        (percentage !== null && percentage > 0);
+    // 0% 且无 reset/桶/正观测值：只是无权限占位，不是真正可用模型。
+    if (reportedZero && !hasQuotaMetadata)
+        return true;
+    // 没有显式展示名且属于内部 sonar/tiered 辅助管道，也不代表用户模型能力。
+    if (!model.display_name && /(?:^|[-_.])(?:sonar|tiered)(?:$|[-_.])/i.test(name)) {
+        return true;
+    }
+    return false;
+}
 function extractGemini4UsageFromModels(models) {
     const list = (models || []).filter((m) => isGemini4UsageModelName(m.model));
     return {
@@ -113,19 +153,39 @@ function extractGemini4UsageFromModels(models) {
  * - 剥离 (Low)/(Medium)/(High)/(XHigh)/(Thinking) 等思考档位后缀并去重
  * - 不写死任何具体模型代号，后端下发什么就动态解析什么
  */
-function extractAvailableModelNames(models) {
+function extractAvailableModelNames(models, groupCatalogText = '') {
     if (!Array.isArray(models) || models.length === 0) {
         return [];
     }
     const seen = new Set();
     const collected = [];
+    const catalogLower = String(groupCatalogText || '').toLowerCase();
+    const restrictedCapabilities = [
+        { label: 'argon', re: /\bargon\b/i },
+        { label: 'carbon', re: /\bcarbon\b/i },
+        { label: 'neon', re: /\bneon\b/i },
+        { label: 'opus 5.5', re: /opus[\s\-_.]*5[\s\-_.]*5/i },
+        { label: 'sonnet 5.5', re: /sonnet[\s\-_.]*5[\s\-_.]*5/i },
+    ];
+    // 某些刷新源（如旧 agy-switch CLI）会在普通 Pro 的 models 中塞入
+    // Carbon/Neon/Opus 5.5 占位项，即使官方配额分组描述只允许 Hydrogen。
+    // 有权威分组清单时，只展示清单认可的高阶能力模型，避免界面标签误导。
+    const isAllowedByGroupCatalog = (identity) => {
+        if (!catalogLower)
+            return true;
+        return restrictedCapabilities.every(({ re }) => !re.test(identity) || re.test(catalogLower));
+    };
     for (const m of models) {
+        if (isInactiveModelPlaceholder(m))
+            continue;
         const rawName = String(m.name || '').trim();
         const rawDisp = String(m.display_name ?? m.displayName ?? '').trim();
         const lowerName = rawName.toLowerCase();
         if (!rawName && !rawDisp)
             continue;
         if (/disabled|sonar|tiered|\btab_/i.test(lowerName))
+            continue;
+        if (!isAllowedByGroupCatalog(`${rawName} ${rawDisp}`))
             continue;
         let label = rawDisp;
         if (!label) {
@@ -451,14 +511,11 @@ function hasLiveG4Models(models) {
         return false;
     }
     return models.some((m) => {
+        if (isInactiveModelPlaceholder(m)) {
+            return false;
+        }
         const name = m.name || '';
         const disp = m.display_name || m.displayName || '';
-        if (/disabled/i.test(name)) {
-            return false;
-        }
-        if (!disp && /sonar|tiered/i.test(name)) {
-            return false;
-        }
         return isGemini4CapableModelName(`${name} ${disp}`);
     });
 }
@@ -729,25 +786,39 @@ function resolveTier(account, quota, models, families, hasGemini4, hasGemini38, 
 function summarizeAccount(account, nowMs = Date.now()) {
     const quota = account.quota || null;
     const models = Array.isArray(quota?.models) ? quota.models : [];
+    // 能力与档位判断只能看真实可用条目；disabled/0% 无配额元数据的占位模型
+    // 仍可能出现在普通 Pro（如 Google AI Pro Trial）的 models 列表中。
+    const activeModels = models.filter((m) => !isInactiveModelPlaceholder(m));
     const families = extractQuotaFamiliesFromRaw(quota?.quota_groups);
+    const groupCatalogDescriptions = families
+        .map((f) => String(f.description || '').trim())
+        .filter((d) => /models within this group\s*:/i.test(d));
+    const hasGroupCatalog = groupCatalogDescriptions.length > 0;
+    const groupCatalogText = groupCatalogDescriptions.join(' | ');
     const geminiFam = families.find((f) => f.key === 'gemini') || null;
     const g4Fam = families.find((f) => f.key === 'gemini-4') || null;
     const claudeFam = families.find((f) => f.key === 'claude-gpt') || null;
     // 模型能力检测（同时检查 name 与 display_name）
     const modelIdent = (m) => `${m.name || ''} ${m.display_name || m.displayName || ''}`;
-    const hasExplicitG4Model = models.some((m) => isExplicitGemini4ModelName(modelIdent(m)));
-    const hasOpus55 = models.some((m) => isOpus55ModelName(modelIdent(m)));
+    const hasExplicitG4Model = activeModels.some((m) => isExplicitGemini4ModelName(modelIdent(m)));
     const modelsHaveG4 = hasLiveG4Models(models);
+    const rawHasGemini4 = hasExplicitG4Model || modelsHaveG4;
+    const rawHasOpus55 = activeModels.some((m) => isOpus55ModelName(modelIdent(m)));
+    // quota_groups[].description 是官方分组的权威模型清单（"Models within this
+    // group: ..."）。当它存在时，用它判定 G4/Opus 5.5 资格，避免旧 CLI 把
+    // 普通 Pro 的占位模型写成高百分比而误分到 Pro 组。
+    const groupCatalogHasG4 = hasGroupCatalog && isGemini4CapableModelName(groupCatalogText);
+    const groupCatalogHasOpus55 = hasGroupCatalog && /(?:opus|sonnet)[\s\-_.]*5[\s\-_.]*5/i.test(groupCatalogText);
+    const hasOpus55 = hasGroupCatalog ? groupCatalogHasOpus55 : rawHasOpus55;
     // 若已同步到 live models 列表且其中不含 G4 / Opus 5.5，说明账号已失去 G4 权限，屏蔽残留 Argon 缓存组
-    const effectiveG4Fam = models.length === 0 || modelsHaveG4 ? g4Fam : null;
+    const effectiveG4Fam = activeModels.length === 0 || modelsHaveG4 ? g4Fam : null;
     const activeFamilies = effectiveG4Fam ? families : families.filter((f) => f.key !== 'gemini-4');
-    const hasOpus = hasOpus55 || models.some((m) => isOpusModelName(modelIdent(m)));
-    const hasClaude = Boolean(claudeFam) || hasOpus || models.some((m) => isClaudeModelName(modelIdent(m)));
+    const hasOpus = hasOpus55 || activeModels.some((m) => isOpusModelName(modelIdent(m)));
+    const hasClaude = Boolean(claudeFam) || hasOpus || activeModels.some((m) => isClaudeModelName(modelIdent(m)));
     const hasGemini4 = Boolean(effectiveG4Fam) ||
-        hasExplicitG4Model ||
-        modelsHaveG4;
-    const hasGemini38 = models.some((m) => isGemini38ModelName(modelIdent(m))) ||
-        (Boolean(geminiFam) && models.length === 0 && !quota?.is_forbidden);
+        (hasGroupCatalog ? groupCatalogHasG4 : rawHasGemini4);
+    const hasGemini38 = activeModels.some((m) => isGemini38ModelName(modelIdent(m))) ||
+        (Boolean(geminiFam) && activeModels.length === 0 && !quota?.is_forbidden);
     const refTimeMs = typeof quota?.last_updated === 'number' && quota.last_updated > 0
         ? quota.last_updated * 1000
         : nowMs;
@@ -756,8 +827,8 @@ function summarizeAccount(account, nowMs = Date.now()) {
     let geminiWeeklyPct = geminiFam ? fractionToPct(geminiFam.weekly) : null;
     let gemini5hResetTime = geminiFam?.fiveHourReset;
     let geminiWeeklyResetTime = geminiFam?.weeklyReset;
-    if (gemini5hPct === null && geminiWeeklyPct === null && models.length > 0) {
-        const primaryGemini = pickPrimaryGeminiModel(models);
+    if (gemini5hPct === null && geminiWeeklyPct === null && activeModels.length > 0) {
+        const primaryGemini = pickPrimaryGeminiModel(activeModels);
         if (primaryGemini) {
             const pct = modelToPct(primaryGemini);
             const win = inferModelWindow(primaryGemini, refTimeMs);
@@ -778,8 +849,8 @@ function summarizeAccount(account, nowMs = Date.now()) {
     let claudeWeeklyPct = claudeFam ? fractionToPct(claudeFam.weekly) : null;
     let claude5hResetTime = claudeFam?.fiveHourReset;
     let claudeWeeklyResetTime = claudeFam?.weeklyReset;
-    if (claude5hPct === null && claudeWeeklyPct === null && models.length > 0) {
-        const primaryClaude = pickPrimaryClaudeModel(models);
+    if (claude5hPct === null && claudeWeeklyPct === null && activeModels.length > 0) {
+        const primaryClaude = pickPrimaryClaudeModel(activeModels);
         if (primaryClaude) {
             const pct = modelToPct(primaryClaude);
             const win = inferModelWindow(primaryClaude, refTimeMs);
@@ -817,7 +888,7 @@ function summarizeAccount(account, nowMs = Date.now()) {
     }
     else if (hasGemini4) {
         const g4Model = hasExplicitG4Model
-            ? models.find((m) => isExplicitGemini4ModelName(modelIdent(m)))
+            ? activeModels.find((m) => isExplicitGemini4ModelName(modelIdent(m)))
             : undefined;
         const bucketId = String(g4Model?.quota_bucket_id ?? g4Model?.quotaBucketId ?? '').toLowerCase();
         if (g4Model && bucketId !== '' && !bucketId.startsWith('gemini')) {
@@ -844,7 +915,7 @@ function summarizeAccount(account, nowMs = Date.now()) {
     // 4. 生图模型配额 (gemini-3.1-flash-image 等)
     let imagePct = null;
     let imageResetTime;
-    const imgModel = models.find((m) => isImageModelName(modelIdent(m)));
+    const imgModel = activeModels.find((m) => isImageModelName(modelIdent(m)));
     if (imgModel) {
         const rawImgPct = modelToPct(imgModel);
         const rIso = imgModel.reset_time || imgModel.resetTime || undefined;
@@ -866,7 +937,7 @@ function summarizeAccount(account, nowMs = Date.now()) {
     // 5. 档位与状态标记
     const isForbidden = Boolean(quota?.is_forbidden);
     const isDisabled = Boolean(account.disabled);
-    const tierInfo = resolveTier(account, quota, models, activeFamilies, hasGemini4, hasGemini38, hasClaude, hasImageOnly);
+    const tierInfo = resolveTier(account, quota, activeModels, activeFamilies, hasGemini4, hasGemini38, hasClaude, hasImageOnly);
     const effectiveGeminiPct = isForbidden ? null : geminiEff.effectivePct;
     const effectiveClaudePct = isForbidden ? null : claudeEff.effectivePct;
     const finalG4Pct = isForbidden ? null : g4Pct;
@@ -893,7 +964,7 @@ function summarizeAccount(account, nowMs = Date.now()) {
         if (hasGemini38)
             capabilityTags.push('3.8');
     }
-    const availableModels = extractAvailableModelNames(models);
+    const availableModels = extractAvailableModelNames(models, groupCatalogText);
     return {
         ...account,
         isCurrent: Boolean(account.is_current),

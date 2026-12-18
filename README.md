@@ -8,6 +8,10 @@
 > - 修复从新版二进制提取 OAuth client secret 的贪婪匹配问题（缓存错误密钥导致 `invalid_client`）。
 > - 修复同邮箱重新授权后 `current_account_id` 未更新的问题。
 
+> **v1.9.6（账号分组与文案修正）**
+> - G4/Opus 5.5 能力优先以云端 `quota_groups.description`（官方分组模型清单）判定，普通 Pro 的 0% 占位模型或旧 CLI 伪造高百分比 Carbon/Neon 不再被误分进 Pro 组。
+> - 分组文案调整：原“G4 Pro”改为 **Pro**，原“普通 Pro”改为 **Jio Pro**。
+
 [![VS Code Extension](https://img.shields.io/badge/VS%20Code-v1.80.0+-007acc.svg?logo=visualstudiocode)](https://marketplace.visualstudio.com/)
 [![Version](https://img.shields.io/badge/version-1.7.0-blue.svg)](https://github.com/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4+-3178c6.svg?logo=typescript)](https://www.typescriptlang.org/)

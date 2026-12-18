@@ -111,7 +111,7 @@ class StatusBarController {
         if (poolSummaries && poolSummaries.length > 0) {
             const pool = (0, accountQuota_1.computePoolStats)(poolSummaries);
             const coolingBit = pool.rateLimited > 0 ? ` · 限流冷却 \`${pool.rateLimited}\`` : '';
-            const g4Bit = pool.totalG4 > 0 ? ` · **高阶 G4 可用** \`${pool.usableG4}/${pool.totalG4}\`` : '';
+            const g4Bit = pool.totalG4 > 0 ? ` · **Pro 可用** \`${pool.usableG4}/${pool.totalG4}\`` : '';
             md.appendMarkdown(`- **账号池余量**: 总计 \`${pool.total}\` · **Gemini 可用** \`${pool.usableGemini}\`${g4Bit}${coolingBit}\n`);
         }
         md.appendMarkdown('\n');

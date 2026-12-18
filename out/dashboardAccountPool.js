@@ -899,7 +899,7 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
           <tr class="ag-pool-row ag-section-row" data-filters="all g4 pro">
             <td colspan="${tableColSpan}">
               <div style="display:flex;align-items:center;justify-content:space-between;">
-                <span style="color:#38bdf8;">💎 付费 Pro / 高阶账号池 (共 ${g4Total + proTotal} 个 · 可用 ${stats.usablePro} 个)</span>
+<span style="color:#38bdf8;">💎 付费 Pro / Jio Pro 账号池 (共 ${g4Total + proTotal} 个 · 可用 ${stats.usablePro} 个)</span>
                 <span style="font-size:11px;font-weight:normal;color:var(--text-muted);">实时动态识别云端开放模型与配额池</span>
               </div>
             </td>
@@ -1039,9 +1039,9 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
 
             <span class="ag-stat-chip">共 ${stats.total} 个账号</span>
 
-            <span class="ag-stat-chip ag-stat-chip-g4">🔥 G4 Pro 可用: ${g4Usable} / ${g4Total}</span>
+    <span class="ag-stat-chip ag-stat-chip-g4">🔥 Pro 可用: ${g4Usable} / ${g4Total}</span>
 
-            <span class="ag-stat-chip ag-stat-chip-ok">⚡ 普通 Pro 可用: ${proUsable} / ${proTotal}</span>
+    <span class="ag-stat-chip ag-stat-chip-ok">⚡ Jio Pro 可用: ${proUsable} / ${proTotal}</span>
 
             <span class="ag-stat-chip ag-stat-chip-free">🆓 免费 Free: ${freeUsable} / ${freeTotal}</span>
 
@@ -1067,9 +1067,9 @@ function renderAccountPoolSection(summaries, nowMs = Date.now()) {
 
           <button class="ag-filter-btn active" data-pool-filter="all" onclick="setPoolFilter('all')">全部 (${stats.total})</button>
 
-          <button class="ag-filter-btn" data-pool-filter="g4" onclick="setPoolFilter('g4')">🔥 G4 Pro (${g4Total})</button>
+      <button class="ag-filter-btn" data-pool-filter="g4" onclick="setPoolFilter('g4')">🔥 Pro (${g4Total})</button>
 
-          <button class="ag-filter-btn" data-pool-filter="pro" onclick="setPoolFilter('pro')">⚡ 普通 Pro (${proTotal})</button>
+      <button class="ag-filter-btn" data-pool-filter="pro" onclick="setPoolFilter('pro')">⚡ Jio Pro (${proTotal})</button>
 
           <button class="ag-filter-btn" data-pool-filter="free" onclick="setPoolFilter('free')">🆓 免费 Free (${freeTotal})</button>
 

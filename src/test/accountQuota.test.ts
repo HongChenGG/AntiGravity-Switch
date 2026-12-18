@@ -1342,7 +1342,7 @@ test('9.1 Downgraded-to-Free and Dropped-G4 Pro accounts move out of G4 to their
   assert.ok(!html.includes('G4 Argon + Opus 5.5'));
   assert.ok(html.includes('🆓 Starter 基础体验'));
   assert.ok(html.includes('data-action="toggle-disable"'));
-  assert.ok(html.includes('🔥 G4 Pro 可用: 0 / 0'));
+  assert.ok(html.includes('🔥 Pro 可用: 0 / 0'));
   assert.ok(html.includes('🆓 免费 Free: 1 / 1'));
 });
 
@@ -1462,7 +1462,7 @@ test('9.2 Exhausted G4 (0%), expired G4 cache, usableG4 counts, status emoji, so
 
   const html = renderAccountPoolSection([g4Usable, g4ExhaustedPartial, stdProHigh], BASE_NOW_MS);
   assert.ok(html.includes('🔴 G4已耗尽'));
-  assert.ok(html.includes('🔥 G4 Pro 可用: 1 / 2'));
+  assert.ok(html.includes('🔥 Pro 可用: 1 / 2'));
   assert.ok(!html.includes('已重置重置'));
 
   // QuickPick also never duplicates 已重置
@@ -1599,7 +1599,7 @@ test('10.1 Unified Gemini Pool: Argon/Carbon/Neon + Opus 5.5 share Gemini 5h/wee
   assert.ok(!html.includes('G4 共享池'));
   assert.ok(!html.includes('高阶能力 / 独立池'));
   assert.ok(html.includes('Gemini 4 Argon'));
-  assert.ok(html.includes('🔥 G4 Pro 可用: 1 / 2'));
+  assert.ok(html.includes('🔥 Pro 可用: 1 / 2'));
   assert.ok(!html.includes('切入 IDE 后直读余量'));
 
   // Token usage helper covers Hydrogen / Neon / Carbon / Argon while excluding disabled & sonar
@@ -1680,6 +1680,98 @@ test('10.2 *-disabled placeholder models and Hydrogen-only models never falsely 
   );
   assert.strictEqual(freeWithDisabledG4.isFreeTier, true);
   assert.strictEqual(freeWithDisabledG4.hasGemini4, false);
+});
+
+test('10.2.1 zero-percent placeholder entries without disabled suffix or quota metadata stay Jio Pro; exhausted real Pro remains Pro', () => {
+  const resetWeekly = isoAfterHours(140);
+  const reset5h = isoAfterHours(4);
+  const { classifyAccountPoolFilters, renderAccountPoolSection } =
+    require('../dashboardAccountPool') as typeof import('../dashboardAccountPool');
+
+  // 普通 Pro（Google AI Pro Trial）的部分刷新源会返回 Neon/Carbon/Opus 5.5
+  // 的普通名称占位项：0%、无 reset_time、无 quota_bucket_id、无 observed 值。
+  const jioPro = summarizeAccount(
+    makeAccount({
+      id: 'jio-pro-zero-placeholders',
+      email: 'jio-pro@example.com',
+      quota: {
+        subscription_tier: 'Google AI Pro',
+        last_updated: Math.floor(BASE_NOW_MS / 1000),
+        models: [
+          { name: 'gemini-4-neon-high', display_name: 'Gemini 4 Neon (High)', percentage: 0, reset_time: '' },
+          { name: 'gemini-4-carbon-high', display_name: 'Gemini 4 Carbon (High)', percentage: 0, reset_time: '' },
+          { name: 'claude-opus-5-5-medium', display_name: 'Claude Opus 5.5 (Medium)', percentage: 0, reset_time: '' },
+          { name: 'claude-sonnet-5-5-medium', display_name: 'Claude Sonnet 5.5 (Medium)', percentage: 0, reset_time: '' },
+          { name: 'gemini-4-hydrogen-high', display_name: 'Gemini 4 Hydrogen (High)', percentage: 84, observed_remaining_fraction: 0.84, reset_time: resetWeekly, quota_bucket_id: 'gemini-weekly' },
+          { name: 'gemini-3.8-flash-high', display_name: 'Gemini 3.8 Flash (High)', percentage: 84, observed_remaining_fraction: 0.84, reset_time: resetWeekly, quota_bucket_id: 'gemini-weekly' },
+        ],
+        quota_groups: [
+          {
+            display_name: 'Gemini Models',
+            buckets: [
+              { bucket_id: 'gemini-5h', window: '5h', remaining_fraction: 1.0, reset_time: reset5h },
+              { bucket_id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.84, reset_time: resetWeekly },
+            ],
+          },
+        ],
+      },
+    }),
+    BASE_NOW_MS
+  );
+
+  assert.strictEqual(jioPro.hasGemini4, false);
+  assert.strictEqual(jioPro.hasOpus55, false);
+  assert.strictEqual(jioPro.g4Pct, null);
+  assert.strictEqual(jioPro.tierKind, 'pro');
+  assert.deepStrictEqual(classifyAccountPoolFilters(jioPro), ['all', 'pro']);
+  assert.ok(!jioPro.capabilityTags.includes('G4'));
+  assert.ok(!jioPro.capabilityTags.includes('Opus 5.5'));
+  assert.ok(jioPro.availableModels.includes('Gemini 4 Hydrogen'));
+  assert.ok(!jioPro.availableModels.includes('Gemini 4 Neon'));
+  assert.ok(!jioPro.availableModels.includes('Claude Opus 5.5'));
+
+  const jioHtml = renderAccountPoolSection([jioPro], BASE_NOW_MS);
+  assert.ok(jioHtml.includes('⚡ Jio Pro 可用: 1 / 1'));
+  assert.ok(jioHtml.includes('🔥 Pro 可用: 0 / 0'));
+  assert.ok(jioHtml.includes('⚡ Jio Pro (1)'));
+  assert.ok(jioHtml.includes('🔥 Pro (0)'));
+  assert.ok(!jioHtml.includes('G4 Pro') && !jioHtml.includes('普通 Pro'));
+
+  // 真正有 G4 资格但额度耗尽到 0% 的号带 reset_time，仍必须分类为 Pro。
+  const exhaustedPro = summarizeAccount(
+    makeAccount({
+      id: 'exhausted-real-pro',
+      email: 'exhausted-pro@example.com',
+      quota: {
+        subscription_tier: 'Google AI Pro',
+        last_updated: Math.floor(BASE_NOW_MS / 1000),
+        models: [
+          { name: 'gemini-4-neon-high', display_name: 'Gemini 4 Neon (High)', percentage: 0, observed_remaining_fraction: 0, reset_time: resetWeekly, quota_bucket_id: 'gemini-weekly' },
+          { name: 'claude-opus-5-5-high', display_name: 'Claude Opus 5.5 (High)', percentage: 0, observed_remaining_fraction: 0, reset_time: resetWeekly, quota_bucket_id: '3p-weekly' },
+        ],
+        quota_groups: [
+          {
+            display_name: 'Gemini Models',
+            buckets: [
+              { bucket_id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0, reset_time: resetWeekly },
+              { bucket_id: 'gemini-5h', window: '5h', remaining_fraction: 1, reset_time: reset5h },
+            ],
+          },
+          {
+            display_name: 'Claude and GPT models',
+            buckets: [
+              { bucket_id: '3p-weekly', window: 'weekly', remaining_fraction: 0, reset_time: resetWeekly },
+              { bucket_id: '3p-5h', window: '5h', remaining_fraction: 1, reset_time: reset5h },
+            ],
+          },
+        ],
+      },
+    }),
+    BASE_NOW_MS
+  );
+  assert.strictEqual(exhaustedPro.hasGemini4, true);
+  assert.strictEqual(exhaustedPro.hasOpus55, true);
+  assert.deepStrictEqual(classifyAccountPoolFilters(exhaustedPro), ['all', 'g4']);
 });
 
 test('10.3 Dynamic models & quota groups: future unknown models/groups are parsed without hardcoding', () => {

@@ -76,7 +76,7 @@ class CommandController {
             {
                 id: 'switch-account',
                 label: `$(account) 👥 切换反重力账号 & 查看各号剩余额度${email}`,
-                description: '置顶高阶 Pro 可用账号，实时查看 5h/周限额与动态可用模型',
+                description: '置顶 Pro 可用账号，实时查看 5h/周限额与动态可用模型',
             },
             {
                 id: 'refresh-all-quotas',
@@ -172,7 +172,7 @@ class CommandController {
             if (!options?.reopenSwitchPicker) {
                 const freshSummaries = await this.service.fetchAccountSummaries(true);
                 const pool = (0, accountQuota_1.computePoolStats)(freshSummaries);
-                vscode.window.showInformationMessage(`已刷新 ${result.total} 个账号额度（成功 ${result.succeeded}）：🔥 高阶可用 ${pool.usableG4}/${pool.totalG4} 个，Gemini 可用 ${pool.usableGemini} 个！`);
+                vscode.window.showInformationMessage(`已刷新 ${result.total} 个账号额度（成功 ${result.succeeded}）：🔥 Pro 可用 ${pool.usableG4}/${pool.totalG4} 个，Gemini 可用 ${pool.usableGemini} 个！`);
             }
         });
         if (options?.reopenSwitchPicker) {
@@ -225,9 +225,9 @@ class CommandController {
         }
         if (rank === 1) {
             if (acc.hasGemini4) {
-                return `🔥 高阶 Pro 可用账号 (${pool.usableG4}/${pool.totalG4} 可用)`;
+                return `🔥 Pro 可用账号 (${pool.usableG4}/${pool.totalG4} 可用)`;
             }
-            return '⚡ 普通 Pro 可用账号';
+            return '⚡ Jio Pro 可用账号';
         }
         if (rank === 2) {
             return `⏳ 限流冷却中付费账号 (${pool.rateLimited} 个 · 自动显示恢复倒计时)`;
@@ -263,7 +263,7 @@ class CommandController {
                     {
                         isRefreshAction: true,
                         label: '$(sync) 刷新全部账号最新剩余额度',
-                        description: `并发查询全部 ${pool.total} 个账号 5h/周限额、多久重置与动态可用模型 (高阶可用 ${pool.usableG4}/${pool.totalG4} · Gemini 可用 ${pool.usableGemini})`,
+                        description: `并发查询全部 ${pool.total} 个账号 5h/周限额、多久重置与动态可用模型 (Pro 可用 ${pool.usableG4}/${pool.totalG4} · Gemini 可用 ${pool.usableGemini})`,
                         alwaysShow: true,
                     },
                 ];
@@ -286,7 +286,7 @@ class CommandController {
                     });
                 }
                 const chosen = await vscode.window.showQuickPick(items, {
-                    placeHolder: '选择要切换的账号（高阶账号已置顶 | 🟢充足 🟡偏低 🔴限流冷却 ⚪免费；支持按邮箱或模型名筛选）',
+                    placeHolder: '选择要切换的账号（Pro 账号已置顶；Jio Pro 为无独立 G4 权限的普通 Pro | 🟢充足 🟡偏低 🔴限流冷却 ⚪免费；支持按邮箱或模型名筛选）',
                     matchOnDescription: true,
                     matchOnDetail: true,
                 });
