@@ -17,6 +17,46 @@ function clamp01(val: number): number {
   return Math.max(0, Math.min(1, val));
 }
 
+/**
+ * 账号受限原因可能是后端完整 403 JSON（含超长 validation_url）。
+ * 表格只能展示简短、可换行的状态，绝不能把原始 JSON 放进 nowrap 徽章，
+ * 否则“全部 / 免费”视图会被一个单元格撑成无限横长。
+ */
+export function formatForbiddenReasonShort(raw: unknown): string {
+  const text = String(raw ?? '').trim();
+  if (!text) return '账号受限 (403)';
+  let parsed: any = null;
+  if (text.startsWith('{')) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {}
+  }
+  const err = parsed?.error || parsed;
+  const code = typeof err?.code === 'number' ? err.code : 403;
+  const reasonCode = String(
+    (Array.isArray(err?.details) ? err.details.find((d: any) => d && typeof d.reason === 'string')?.reason : '') || ''
+  );
+  const message = String(
+    err?.message ||
+      (Array.isArray(err?.details)
+        ? err.details.find((d: any) => d?.metadata?.validation_error_message)?.metadata?.validation_error_message
+        : '') ||
+      ''
+  );
+  if (/VALIDATION_REQUIRED/i.test(reasonCode) || /verify your account/i.test(message)) {
+    return `账号受限 (${code}) · 需验证账号`;
+  }
+  if (/violation of terms|terms of service|service has been disabled/i.test(text)) {
+    return '账号已停用（违反服务条款）';
+  }
+  if (/PERMISSION_DENIED|UNAUTHENTICATED|forbidden/i.test(`${reasonCode} ${text}`)) {
+    return `账号受限 (${code})`;
+  }
+  const compact = text.replace(/\s+/g, ' ');
+  if (compact.startsWith('{')) return `账号受限 (${code})`;
+  return compact.length > 42 ? `${compact.slice(0, 42)}…` : compact;
+}
+
 export function fractionToPct(fraction: number | null | undefined): number | null {
   if (fraction === null || fraction === undefined || isNaN(fraction)) {
     return null;

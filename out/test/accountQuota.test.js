@@ -1473,6 +1473,51 @@ test('10.2.1 zero-percent placeholder entries without disabled suffix or quota m
     assert.strictEqual(exhaustedPro.hasOpus55, true);
     assert.deepStrictEqual(classifyAccountPoolFilters(exhaustedPro), ['all', 'g4']);
 });
+test('10.2.2 huge 403 JSON is summarized and fixed table layout keeps switch actions reachable in All/Free views', () => {
+    const hugeJson = JSON.stringify({
+        error: {
+            code: 403,
+            message: 'Verify your account to continue.',
+            status: 'PERMISSION_DENIED',
+            details: [
+                {
+                    reason: 'VALIDATION_REQUIRED',
+                    metadata: {
+                        validation_url: 'https://accounts.google.com/v3/signin/continue?' + 'A'.repeat(1200),
+                    },
+                },
+            ],
+        },
+    });
+    assert.strictEqual((0, accountQuota_1.formatForbiddenReasonShort)(hugeJson), '账号受限 (403) · 需验证账号');
+    assert.strictEqual((0, accountQuota_1.formatForbiddenReasonShort)('This service has been disabled in this account for violation of Terms of Service.'), '账号已停用（违反服务条款）');
+    assert.strictEqual((0, accountQuota_1.formatForbiddenReasonShort)(''), '账号受限 (403)');
+    const blocked = (0, accountQuota_1.summarizeAccount)(makeAccount({
+        id: 'blocked-with-huge-reason',
+        email: 'blocked@example.com',
+        quota: {
+            subscription_tier: 'Google AI Pro',
+            is_forbidden: true,
+            forbidden_reason: hugeJson,
+            models: [],
+            quota_groups: [],
+        },
+    }), BASE_NOW_MS);
+    const { getAccountPoolStyles, renderAccountPoolSection } = require('../dashboardAccountPool');
+    const html = renderAccountPoolSection([blocked], BASE_NOW_MS);
+    assert.ok(html.includes('需验证账号'));
+    assert.ok(!html.includes('accounts.google.com'));
+    assert.ok(!html.includes('A'.repeat(200)));
+    // 受限行也保留紧凑的操作按钮，不再被一个超长 nowrap 单元格挤出屏幕。
+    assert.ok(html.includes('data-action="switch-acc"'));
+    const css = getAccountPoolStyles();
+    assert.ok(css.includes('table-layout: fixed;'));
+    assert.ok(css.includes('.ag-pool-table td:last-child'));
+    assert.ok(css.includes('width: 158px;'));
+    assert.ok(css.includes('.ag-limit-badge-block'));
+    assert.ok(css.includes('white-space: normal;'));
+    assert.ok(css.includes('overflow-wrap: anywhere;'));
+});
 test('10.3 Dynamic models & quota groups: future unknown models/groups are parsed without hardcoding', () => {
     const { extractAvailableModelNames } = require('../accountQuota');
     const futureNames = extractAvailableModelNames([

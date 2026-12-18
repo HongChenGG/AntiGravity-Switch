@@ -108,7 +108,7 @@ function renderG4Cell(acc, nowMs) {
 }
 function renderGemini38Cell(acc, nowMs) {
     if (acc.isForbidden) {
-        return `<span class="ag-limit-badge">🚫 ${escapeHtml(acc.quota?.forbidden_reason || '账号受限 (403)')}</span>`;
+        return `<span class="ag-limit-badge ag-limit-badge-block">🚫 ${escapeHtml((0, accountQuota_1.formatForbiddenReasonShort)(acc.quota?.forbidden_reason))}</span>`;
     }
     if (acc.gemini5hPct === null && acc.geminiWeeklyPct === null && acc.effectiveGeminiPct === null) {
         return '<span class="ag-cell-dash">未同步 (点右侧 ↻)</span>';
@@ -470,6 +470,8 @@ function getAccountPoolStyles() {
 
       width: 100%;
 
+      table-layout: fixed;
+
       border-collapse: collapse;
 
       font-size: 12.5px;
@@ -498,6 +500,15 @@ function getAccountPoolStyles() {
 
       vertical-align: middle;
 
+      min-width: 0;
+
+      overflow-wrap: anywhere;
+
+    }
+
+    .ag-pool-table th:last-child,
+    .ag-pool-table td:last-child {
+      width: 158px;
     }
 
     .ag-row-current {
@@ -750,6 +761,15 @@ function getAccountPoolStyles() {
 
       white-space: nowrap;
 
+    }
+
+    .ag-limit-badge-block {
+      display: inline-block;
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      line-height: 1.4;
     }
 
     .ag-cell-dash {

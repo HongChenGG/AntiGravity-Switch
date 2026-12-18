@@ -8,6 +8,8 @@ import {
 
   formatCountdownHuman,
 
+  formatForbiddenReasonShort,
+
   formatResetStatusText,
 
   formatShortLocalResetTime,
@@ -188,10 +190,8 @@ function renderGemini38Cell(acc: AccountSummary, nowMs: number): string {
 
   if (acc.isForbidden) {
 
-    return `<span class="ag-limit-badge">🚫 ${escapeHtml(
-
-      acc.quota?.forbidden_reason || '账号受限 (403)'
-
+    return `<span class="ag-limit-badge ag-limit-badge-block">🚫 ${escapeHtml(
+      formatForbiddenReasonShort(acc.quota?.forbidden_reason)
     )}</span>`;
 
   }
@@ -645,6 +645,8 @@ export function getAccountPoolStyles(): string {
 
       width: 100%;
 
+      table-layout: fixed;
+
       border-collapse: collapse;
 
       font-size: 12.5px;
@@ -673,6 +675,15 @@ export function getAccountPoolStyles(): string {
 
       vertical-align: middle;
 
+      min-width: 0;
+
+      overflow-wrap: anywhere;
+
+    }
+
+    .ag-pool-table th:last-child,
+    .ag-pool-table td:last-child {
+      width: 158px;
     }
 
     .ag-row-current {
@@ -925,6 +936,15 @@ export function getAccountPoolStyles(): string {
 
       white-space: nowrap;
 
+    }
+
+    .ag-limit-badge-block {
+      display: inline-block;
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      line-height: 1.4;
     }
 
     .ag-cell-dash {

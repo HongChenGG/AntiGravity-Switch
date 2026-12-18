@@ -12,6 +12,10 @@
 > - G4/Opus 5.5 能力优先以云端 `quota_groups.description`（官方分组模型清单）判定，普通 Pro 的 0% 占位模型或旧 CLI 伪造高百分比 Carbon/Neon 不再被误分进 Pro 组。
 > - 分组文案调整：原“G4 Pro”改为 **Pro**，原“普通 Pro”改为 **Jio Pro**。
 
+> **v1.9.7（账号池表格防撑爆）**
+> - 受限账号的 403 `forbidden_reason` 原为 1.6KB JSON（含超长 validation URL），此前直接塞进 `white-space: nowrap` 徽章，导致“全部 / 免费”视图列宽无限增长、Claude 与切换按钮被挤到屏幕外。
+> - 403 原因改为简短可读标签（需验证账号 / 已停用等）；表格使用 `table-layout: fixed`、操作列固定 158px、单元格允许断行，全部和免费视图可直接点“⚡ 切换”。
+
 [![VS Code Extension](https://img.shields.io/badge/VS%20Code-v1.80.0+-007acc.svg?logo=visualstudiocode)](https://marketplace.visualstudio.com/)
 [![Version](https://img.shields.io/badge/version-1.7.0-blue.svg)](https://github.com/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4+-3178c6.svg?logo=typescript)](https://www.typescriptlang.org/)
